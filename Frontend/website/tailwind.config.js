@@ -9,49 +9,60 @@ export default {
     extend: {
       colors: {
         sonara: {
-          success: 'rgb(var(--text-success) / <alpha-value>)',
-          warning: 'rgb(var(--text-warning) / <alpha-value>)',
-          text: 'rgb(var(--text-primary) / <alpha-value>)',
-          secondary: 'rgb(var(--text-secondary) / <alpha-value>)',
-          link: 'rgb(var(--text-link) / <alpha-value>)',
-          field: 'rgb(var(--bg-field) / <alpha-value>)',
-          overlay: 'rgb(var(--overlay) / <alpha-value>)',
-          track: 'rgb(var(--track) / <alpha-value>)',
-          trackHover: 'rgb(var(--track-hover) / <alpha-value>)',
           base: 'rgb(var(--bg-base) / <alpha-value>)',
           surface: 'rgb(var(--bg-surface) / <alpha-value>)',
           elevated: 'rgb(var(--bg-elevated) / <alpha-value>)',
           card: 'rgb(var(--bg-card) / <alpha-value>)',
           cardHover: 'rgb(var(--bg-hover) / <alpha-value>)',
-          border: 'rgb(var(--border) / <alpha-value>)',
-          borderLight: 'rgb(var(--border-strong) / <alpha-value>)',
-          ruby: '#BE123C',
-          crimson: '#9A1B2F',
-          primary: '#E11D48',
-          coral: '#FF4B4B',
+          field: 'rgb(var(--bg-field) / <alpha-value>)',
+          text: 'rgb(var(--text-primary) / <alpha-value>)',
+          secondary: 'rgb(var(--text-secondary) / <alpha-value>)',
           muted: 'rgb(var(--text-muted) / <alpha-value>)',
           subtext: 'rgb(var(--text-subtle) / <alpha-value>)',
+          accent: '#E5383B',
+          accentHover: '#F04F52',
+          accentActive: '#C92C30',
+          link: 'rgb(var(--text-accent) / <alpha-value>)',
+          error: 'rgb(var(--text-error) / <alpha-value>)',
+          success: 'rgb(var(--text-success) / <alpha-value>)',
+          warning: 'rgb(var(--text-warning) / <alpha-value>)',
+          border: 'rgb(var(--border) / <alpha-value>)',
+          borderLight: 'rgb(var(--border-strong) / <alpha-value>)',
+          overlay: 'rgb(var(--overlay) / <alpha-value>)',
+          track: 'rgb(var(--track) / <alpha-value>)',
+          trackHover: 'rgb(var(--track-hover) / <alpha-value>)',
+          primary: '#E5383B',
+          ruby: '#C92C30',
+          crimson: '#C42B2E',
+          coral: '#F04F52',
         }
       },
       fontFamily: {
-        sans: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', 'sans-serif'],
+        sans: ['"Be Vietnam Pro"', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+      },
+      borderRadius: {
+        art: '6px',
+        ui: '10px',
+      },
+      transitionDuration: {
+        DEFAULT: '150ms',
       },
       animation: {
-        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-        'ripple': 'ripple 2s cubic-bezier(0, 0.2, 0.8, 1) infinite',
-        'equalizer': 'equalizer 1.2s ease-in-out infinite alternate',
+        'hum-ripple': 'humRipple 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite',
+        'equalizer': 'equalizer 1s ease-in-out infinite alternate',
       },
       keyframes: {
-        ripple: {
-          '0%': { transform: 'scale(0.8)', opacity: '0.9' },
-          '100%': { transform: 'scale(2.2)', opacity: '0' },
+        humRipple: {
+          '0%': { transform: 'scale(0.95)', opacity: '0.55' },
+          '100%': { transform: 'scale(1.65)', opacity: '0' },
         },
         equalizer: {
-          '0%': { height: '20%' },
+          '0%': { height: '22%' },
           '100%': { height: '100%' },
         }
       }
     },
   },
   plugins: [],
-}
+};

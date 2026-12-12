@@ -38,6 +38,8 @@ const albumSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    creator_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    artist_profile_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Artist', default: null, index: true },
   },
   {
     timestamps: false,

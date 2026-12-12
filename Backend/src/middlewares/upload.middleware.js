@@ -19,3 +19,9 @@ export const receivePlaylistCover=(req,res,next)=>coverReceiver(req,res,error=>{
   if(error)return fail(error);
   try{if(req.is('multipart/form-data')){for(const key of ['is_public','collaborative'])if(['true','false'].includes(req.body[key]))req.body[key]=req.body[key]==='true';if(typeof req.body.collaborator_ids==='string')req.body.collaborator_ids=JSON.parse(req.body.collaborator_ids);}next();}catch{return fail(new ApiError(400,'Metadata multipart không hợp lệ.'));}
 });
+const humReceiver=multer({
+  storage:multer.memoryStorage(),
+  limits:{fileSize:15*1024*1024,files:1,fields:10},
+  fileFilter:(_req,file,cb)=>(file.mimetype.startsWith('audio/')||file.mimetype==='application/octet-stream')?cb(null,true):cb(new ApiError(400,'Tệp âm thanh hum không hợp lệ.'))
+}).single('audio');
+export const receiveHumUpload=(req,res,next)=>humReceiver(req,res,error=>error?next(error):next());

@@ -12,6 +12,7 @@
     "db:migrate:core:check": "node scripts/migrate-core.mjs",
     "db:migrate:core": "node scripts/migrate-core.mjs --apply",
     "admin:create": "node scripts/create-admin.mjs",
+    "seed:roles": "node scripts/seed-all-roles.mjs",
     "catalog:cloudinary": "node scripts/import-cloudinary-catalog.mjs",
     "test": "node --check src/server.js src/app.js src/mediaServer.js"
   },

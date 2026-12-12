@@ -7,4 +7,5 @@ export const getMe=asyncHandler(async(req,res)=>res.json(new ApiResponse(200,awa
 export const refresh=asyncHandler(async(req,res)=>res.json(new ApiResponse(200,await service.refresh(req.body),'Đã làm mới phiên.')));
 export const logout=asyncHandler(async(req,res)=>{await service.logout(req.user._id,req.auth.sessionId);res.json(new ApiResponse(200,null,'Đã đăng xuất.'));});
 export const updateProfile=asyncHandler(async(req,res)=>res.json(new ApiResponse(200,await service.updateProfile(req.user._id,req.body),'Đã cập nhật hồ sơ.')));
+export const completeOnboarding=asyncHandler(async(req,res)=>res.json(new ApiResponse(200,await service.completeOnboarding(req.user._id,req.body),'Đã hoàn tất làm quen.')));
 export const changePassword=asyncHandler(async(req,res)=>{await service.changePassword(req.user._id,req.body);res.json(new ApiResponse(200,null,'Đã đổi mật khẩu. Hãy đăng nhập lại.'));});

@@ -7,7 +7,7 @@ import {ENV} from '../config/env.js';
 import {email as parseEmail,password as parsePassword,text,sanitizeText} from '../utils/validation.js';
 import {publicTracks} from './catalogPolicy.service.js';
 const digest=value=>createHash('sha256').update(value).digest('hex');
-export const userDTO=user=>({id:String(user._id),name:user.display_name||user.name,email:user.email,role:user.role||'user',status:user.status||'active',avatar:user.avatar_url||'',avatar_url:user.avatar_url||'',country:user.country||'VN'});
+export const userDTO=user=>({id:String(user._id),name:user.display_name||user.name,email:user.email,role:user.role||'user',admin_tier:user.admin_tier||'super_admin',plan:user.plan||'free',onboarding_completed:!!user.onboarding_completed,favorite_genres:user.favorite_genres||[],hum_history_opt_in:user.hum_history_opt_in!==false,two_factor_enabled:!!user.two_factor_enabled,status:user.status||'active',avatar:user.avatar_url||'',avatar_url:user.avatar_url||'',bio:user.bio||'',country:user.country||'VN'});
 const assertActive=user=>{if(user.status&&user.status.toLowerCase()!=='active')throw new ApiError(403,'Tài khoản đã bị khóa hoặc tạm ngưng.');};
 function deviceFields(body){return Object.fromEntries(['device_id','device_name'].map(key=>[key,body[key]===undefined?'':text(body[key],key,{min:0,max:150})]));}
 async function issueSession(user,device,session,family=randomUUID()){
@@ -56,9 +56,19 @@ export async function logout(userId,sessionId){await UserSession.updateOne({_id:
 export async function updateProfile(userId,body={}){
   const update={};
   if(body.name!==undefined||body.display_name!==undefined)update.display_name=sanitizeText(text(body.name??body.display_name,'Tên hiển thị',{max:50}));
+  if(body.bio!==undefined)update.bio=sanitizeText(text(body.bio,'Giới thiệu',{min:0,max:300}));
+  if(body.avatar_url!==undefined&&typeof body.avatar_url==='string'&&body.avatar_url.length<=500000)update.avatar_url=body.avatar_url;
+  if(body.hum_history_opt_in!==undefined)update.hum_history_opt_in=Boolean(body.hum_history_opt_in);
   if(body.country!==undefined){const country=text(body.country,'country',{min:2,max:2}).toUpperCase();if(!/^[A-Z]{2}$/.test(country))throw new ApiError(400,'country không hợp lệ.');update.country=country;}
   if(!Object.keys(update).length)throw new ApiError(400,'Chưa có trường hồ sơ hợp lệ để cập nhật.');
   const user=await User.findByIdAndUpdate(userId,{$set:update},{new:true,runValidators:true});if(!user)throw new ApiError(404,'Không tìm thấy người dùng.');return userDTO(user);
+}
+export async function completeOnboarding(userId,body={}){
+  const genres=Array.isArray(body.favorite_genres)?body.favorite_genres.slice(0,20).map(g=>String(g).trim()).filter(Boolean):[];
+  const artists=Array.isArray(body.favorite_artists)?body.favorite_artists.filter(id=>/^[a-f\d]{24}$/i.test(String(id))).slice(0,30):[];
+  const user=await User.findByIdAndUpdate(userId,{$set:{onboarding_completed:true,favorite_genres:genres,favorite_artists:artists}},{new:true});
+  if(!user)throw new ApiError(404,'Không tìm thấy người dùng.');
+  return userDTO(user);
 }
 export async function changePassword(userId,body={}){
   const next=parsePassword(body.new_password,'Mật khẩu mới');

@@ -28,7 +28,9 @@ const AuthPage = loadScreen(auth, 'AuthPage'), WelcomePage = loadScreen(auth, 'W
 const ActivityPage = loadScreen(() => import('./pages/ActivityPage'), 'ActivityPage');
 const ImportPage = loadScreen(() => import('./pages/ImportPage'), 'ImportPage');
 const YouTubeCatalogPage = loadScreen(() => import('./pages/YouTubeCatalogPage'), 'YouTubeCatalogPage');
+const OnboardingPage = loadScreen(() => import('./pages/OnboardingPage'), 'OnboardingPage');
 const AdminApp=lazy(()=>import('./admin/AdminApp'));
+const CreatorApp=lazy(()=>import('./creator/CreatorApp'));
 
 function AppRoutes() {
   return (
@@ -37,6 +39,8 @@ function AppRoutes() {
       <Suspense fallback={<div className="bg-sonara-base text-sonara-text min-h-screen p-8"><LoadingState /></div>}>
       <Routes>
         <Route path="admin/*" element={<AdminApp/>}/>
+        <Route path="creator/*" element={<CreatorApp/>}/>
+        <Route path="onboarding" element={<OnboardingPage />} />
         <Route path="welcome" element={<WelcomePage />} />
         <Route path="login" element={<AuthPage key="login" mode="login" />} />
         <Route path="signup" element={<AuthPage key="signup" mode="signup" />} />

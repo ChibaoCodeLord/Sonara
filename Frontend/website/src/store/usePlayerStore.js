@@ -27,6 +27,8 @@ export const usePlayerStore = create(persist((set, get) => ({
   isQueueOpen: false,
   isFullscreenPlayer: false,
   isHumModalOpen: false,
+  isPlayerCollapsed: false,
+  togglePlayerCollapsed: (val) => set(s => ({ isPlayerCollapsed: typeof val === 'boolean' ? val : !s.isPlayerCollapsed })),
 
   // Queue state
   queue: [],
@@ -64,7 +66,8 @@ export const usePlayerStore = create(persist((set, get) => ({
       duration: trackDuration(song),
       isVideoPlayerOpen: true,
       queue: nextQueue,
-      queueIndex: index
+      queueIndex: index,
+      isPlayerCollapsed: false
     });
   },
 

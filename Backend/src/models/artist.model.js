@@ -31,6 +31,20 @@ const artistSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    owner_user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    banner_url: { type: String, default: '' },
+    genres: { type: [String], default: [] },
+    social_links: { type: mongoose.Schema.Types.Mixed, default: {} },
+    team_members: {
+      type: [new mongoose.Schema({
+        user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        email: { type: String, default: '' },
+        name: { type: String, default: '' },
+        role: { type: String, enum: ['owner', 'editor', 'viewer'], default: 'viewer' },
+        added_at: { type: Date, default: Date.now },
+      }, { _id: false })],
+      default: [],
+    },
   },
   {
     timestamps: false,

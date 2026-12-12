@@ -18,4 +18,9 @@ export const restrictTo=(...roles)=>(req,_res,next)=>{
   if(!req.user)throw new ApiError(401,'Bạn chưa đăng nhập.');
   if(!roles.includes(req.user.role||'user'))throw new ApiError(403,'Bạn không có quyền thực hiện hành động này.');next();
 };
+export const restrictAdminTier=(...tiers)=>(req,_res,next)=>{
+  if(!req.user||req.user.role!=='admin')throw new ApiError(403,'Yêu cầu quyền quản trị.');
+  if(!tiers.includes(req.user.admin_tier||'super_admin'))throw new ApiError(403,'Cấp quản trị của bạn không có quyền thực hiện thao tác này.');
+  next();
+};
 export const optionalAuth=(req,res,next)=>req.headers.authorization?protect(req,res,next):next();
