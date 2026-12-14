@@ -114,12 +114,10 @@ def main():
                             self.wfile.write(block);left-=len(block)
                     return
                 if path.startswith('/clip/'):
-                    if not lock.acquire(blocking=False):return self.send({'error':'Đang xử lý audio khác, vui lòng thử lại'},409)
-                    try:
-                        query=parse_qs(parsed.query)
+                    query=parse_qs(parsed.query)
+                    with lock:
                         data=engine.clip(path.split('/')[-1],float(query.get('start',['0'])[0]),float(query.get('duration',['10'])[0]))
-                        return self.send(data,kind='audio/wav')
-                    finally:lock.release()
+                    return self.send(data,kind='audio/wav')
                 files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/recorder-worklet.js':'recorder-worklet.js'}
                 if path not in files:return self.send({'error':'Not found'},404)
                 filename=files[path];data=(ROOT/'static'/filename).read_bytes()
