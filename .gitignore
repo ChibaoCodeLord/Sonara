@@ -74,6 +74,20 @@ tmp/
 *.mp4
 *.webm
 
+# QBH ML runtime binaries, venv, checkpoints, library audio & caches
+qbh_engine/.venv/
+qbh_engine/checkpoints/
+qbh_engine/library/
+qbh_engine/catalog_library/
+qbh_engine/stems/
+qbh_engine/.cache/
+qbh_engine/feedback/
+qbh_engine/__pycache__/
+*.pt
+*.pth
+*.npz
+*.npy
+
 # SQLite / Local Databases
 *.sqlite
 *.sqlite3

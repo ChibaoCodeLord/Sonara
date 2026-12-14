@@ -14,8 +14,9 @@ import { Dashboard, Tracks, TrackDetail, TrackForm, Reports, ReportDetail, Audit
 import { Entities, EntityDetail, Genres, UsersPage, UserDetail, Ingestion, AudioHealth, System } from './ManagementPages';
 import {
   CreatorApplicationsPage, ReviewQueuePage, CreatorsDirectoryPage, DmcaPage,
-  HumOpsPage, BusinessPage, FeatureFlagsPage, HomeLayoutPage, AdminMembersPage
+  BusinessPage, FeatureFlagsPage, HomeLayoutPage, AdminMembersPage
 } from './PlatformPages';
+import { HumWorkbenchPage } from './HumWorkbenchPage';
 import { SonaraWordmark } from '../components/brand/SonaraLogo';
 import { useThemeStore } from '../store/useThemeStore';
 import './admin.css';
@@ -264,7 +265,7 @@ export default function AdminApp() {
               <Route path="dmca" element={<DmcaPage />} />
               <Route path="users" element={<UsersPage />} />
               <Route path="users/:id" element={<UserDetail />} />
-              <Route path="hum" element={<HumOpsPage />} />
+              <Route path="hum" element={<HumWorkbenchPage />} />
               <Route path="ingestion" element={<Ingestion />} />
               <Route path="audio-health" element={<AudioHealth />} />
               <Route path="business" element={<BusinessPage />} />

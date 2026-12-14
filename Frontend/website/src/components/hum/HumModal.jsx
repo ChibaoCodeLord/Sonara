@@ -27,6 +27,16 @@ export function HumModal() {
   const [searchMode, setSearchMode] = useState('hum'); // 'hum' | 'ambient'
   const [hintIndex, setHintIndex] = useState(0);
   const [result, setResult] = useState(null);
+  const [systemModel, setSystemModel] = useState(null);
+
+  useEffect(() => {
+    if (!isHumModalOpen) return;
+    let active = true;
+    apiRequest('/hum/health').then(info => {
+      if (active && info) setSystemModel(info);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [isHumModalOpen]);
 
   const timerRef = useRef(null);
   const hintTimerRef = useRef(null);
@@ -205,6 +215,11 @@ export function HumModal() {
             <div className="space-y-1.5">
               <p className="text-[16px] font-semibold">Ngân nga hoặc hát nhép 5–15 giây</p>
               <p className="text-[13px] text-sonara-secondary">Hát gần micro, nơi ít ồn.</p>
+              {systemModel?.model_name && (
+                <p className="text-[11px] font-mono text-sonara-subtext pt-1">
+                  Model hệ thống: {systemModel.model_name}
+                </p>
+              )}
             </div>
 
             <button

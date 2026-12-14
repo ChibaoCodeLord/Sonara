@@ -9,6 +9,7 @@
     "test:theme:ui": "node tests/test-theme-ui.cjs",
     "test:archive:ui": "node tests/test-archive-ui.cjs",
     "dev": "vite",
+    "dev:all": "node ../../scripts/dev-all.mjs",
     "catalog:youtube": "node scripts/sync-youtube-catalog.mjs",
     "build": "vite build",
     "lint": "oxlint",

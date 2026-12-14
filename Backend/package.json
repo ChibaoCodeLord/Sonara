@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon src/server.js",
+    "dev:all": "node ../scripts/dev-all.mjs",
     "start": "node src/server.js",
     "media": "node src/mediaServer.js",
     "db:init": "node scripts/initDb.js",

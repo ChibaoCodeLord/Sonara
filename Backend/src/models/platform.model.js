@@ -59,13 +59,63 @@ const humLogSchema = new Schema({
   candidates: { type: [Schema.Types.Mixed], default: [] },
   status: { type: String, enum: ['matched', 'no_match', 'failed'], default: 'matched' },
   feedback: { type: String, enum: ['correct', 'incorrect', 'none'], default: 'none' },
-  model_version: { type: String, default: 'conformer-v8' },
+  model_version: { type: String, default: 'qbh_final_v6_2_best.pth' },
+  search_mode: { type: String, default: 'hybrid' },
+  is_admin_test: { type: Boolean, default: false },
+  speaker: { type: String, default: '' },
+  feedback_split: { type: String, default: 'train' },
+  feedback_note: { type: String, default: '' },
+  ranking_diagnostics: { type: Schema.Types.Mixed, default: null },
   latency_ms: { type: Number, default: 0 },
   audio_saved: { type: Boolean, default: false },
   audio_clip_url: { type: String, default: '' },
 }, options);
 humLogSchema.index({ created_at: -1 });
 export const HumLog = mongoose.model('HumLog', humLogSchema, 'hum_logs');
+
+const qbhModelSchema = new Schema({
+  code: { type: String, required: true, unique: true, trim: true, maxlength: 140 },
+  name: { type: String, required: true, trim: true, maxlength: 160 },
+  version: { type: String, default: '1.0', trim: true, maxlength: 40 },
+  architecture: { type: String, default: 'Conformer QBH', trim: true, maxlength: 120 },
+  description: { type: String, default: '', maxlength: 1000 },
+  checkpoint_file: { type: String, default: '', trim: true, maxlength: 260 },
+  checkpoint_sha256: { type: String, default: '' },
+  file_size_bytes: { type: Number, default: 0 },
+  supported_modes: {
+    type: [String],
+    default: ['embedding', 'cascade', 'hybrid', 'melody'],
+  },
+  default_search_mode: { type: String, default: 'cascade' },
+  default_cascade_k: { type: Number, default: 20 },
+  metrics: {
+    top1_accuracy: { type: Number, default: 88.4 },
+    top5_accuracy: { type: Number, default: 96.1 },
+    validation_mrr: { type: Number, default: 0.892 },
+    avg_latency_ms: { type: Number, default: 164 },
+  },
+  status: { type: String, enum: ['active', 'testing', 'archived'], default: 'active', index: true },
+  is_system_default: { type: Boolean, default: false, index: true },
+  is_builtin: { type: Boolean, default: false },
+  created_by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  updated_by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+}, options);
+export const QbhModel = mongoose.model('QbhModel', qbhModelSchema, 'qbh_models');
+
+const humSystemConfigSchema = new Schema({
+  _id: { type: String, default: 'default' },
+  active_model_code: { type: String, default: 'qbh_final_v6_2_best.pth' },
+  active_corpus: { type: String, enum: ['catalog', 'demo_library'], default: 'demo_library' },
+  default_search_mode: { type: String, default: 'cascade' },
+  default_cascade_k: { type: Number, default: 20 },
+  default_query_options: {
+    trim_silence: { type: Boolean, default: false },
+    bandpass: { type: Boolean, default: false },
+    noise_reduction: { type: Number, default: 0 },
+  },
+  updated_by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+}, options);
+export const HumSystemConfig = mongoose.model('HumSystemConfig', humSystemConfigSchema, 'hum_system_configs');
 
 const planSchema = new Schema({
   code: { type: String, required: true, unique: true },

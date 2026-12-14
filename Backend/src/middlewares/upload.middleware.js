@@ -1,10 +1,17 @@
 import multer from 'multer';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {ApiError} from '../utils/apiError.js';
 import {uploadRoot} from '../services/audioStream.service.js';
 import {cleanupUploads} from '../services/adminUpload.service.js';
 fs.mkdirSync(uploadRoot,{recursive:true});
+const qbhRoot=fileURLToPath(new URL('../../../qbh_engine/',import.meta.url));
+export const qbhCheckpointsDir=path.join(qbhRoot,'checkpoints');
+export const qbhLibraryDir=path.join(qbhRoot,'library');
+fs.mkdirSync(qbhCheckpointsDir,{recursive:true});
+fs.mkdirSync(qbhLibraryDir,{recursive:true});
 const extensions={audio:{'audio/mpeg':'.mp3','audio/mp3':'.mp3','audio/wav':'.wav','audio/x-wav':'.wav','audio/mp4':'.m4a','audio/x-m4a':'.m4a','audio/aac':'.aac','audio/flac':'.flac','audio/x-flac':'.flac','audio/ogg':'.ogg'},cover:{'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}};
 export const upload=multer({
   storage:multer.diskStorage({destination:(_req,_file,cb)=>cb(null,uploadRoot),filename:(_req,file,cb)=>cb(null,file.fieldname+'-'+randomUUID()+extensions[file.fieldname][file.mimetype])}),
@@ -25,3 +32,39 @@ const humReceiver=multer({
   fileFilter:(_req,file,cb)=>(file.mimetype.startsWith('audio/')||file.mimetype==='application/octet-stream')?cb(null,true):cb(new ApiError(400,'Tệp âm thanh hum không hợp lệ.'))
 }).single('audio');
 export const receiveHumUpload=(req,res,next)=>humReceiver(req,res,error=>error?next(error):next());
+
+const qbhModelExts=new Set(['.pt','.pth','.zip','.onnx','.bin']);
+const qbhModelReceiver=multer({
+  storage:multer.diskStorage({
+    destination:(_req,_file,cb)=>cb(null,qbhCheckpointsDir),
+    filename:(_req,file,cb)=>{
+      const ext=path.extname(file.originalname||'').toLowerCase();
+      const base=path.basename(file.originalname||'model',ext).replace(/[^a-zA-Z0-9._-]+/g,'_').replace(/^\.+/, '')||'model';
+      cb(null,`${base}-${Date.now()}${ext}`);
+    },
+  }),
+  limits:{fileSize:500*1024*1024,files:1,fields:20,fieldSize:65536},
+  fileFilter:(_req,file,cb)=>{
+    const ext=path.extname(file.originalname||'').toLowerCase();
+    return qbhModelExts.has(ext)?cb(null,true):cb(new ApiError(400,'File checkpoint phải có định dạng .pt, .pth, .zip, .onnx hoặc .bin.'));
+  },
+}).single('checkpoint');
+export const receiveQbhModelUpload=(req,res,next)=>qbhModelReceiver(req,res,error=>error?next(error):next());
+
+const qbhAudioExts=new Set(['.mp3','.wav','.flac','.ogg','.m4a']);
+const qbhSongsReceiver=multer({
+  storage:multer.diskStorage({
+    destination:(_req,_file,cb)=>cb(null,qbhLibraryDir),
+    filename:(_req,file,cb)=>{
+      const ext=path.extname(file.originalname||'').toLowerCase();
+      const base=path.basename(file.originalname||'song',ext).replace(/[\\/:*?"<>|]/g,'_').trim()||'song';
+      cb(null,`${base}-${randomUUID().slice(0,8)}${ext}`);
+    },
+  }),
+  limits:{fileSize:100*1024*1024,files:50,fields:10},
+  fileFilter:(_req,file,cb)=>{
+    const ext=path.extname(file.originalname||'').toLowerCase();
+    return qbhAudioExts.has(ext)?cb(null,true):cb(new ApiError(400,'Audio thư viện phải là MP3, WAV, FLAC, OGG hoặc M4A.'));
+  },
+}).array('songs',50);
+export const receiveQbhSongsUpload=(req,res,next)=>qbhSongsReceiver(req,res,error=>error?next(error):next());

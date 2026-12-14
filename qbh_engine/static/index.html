@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#c72238">
+  <title>Sonara · Tìm nhạc từ giai điệu</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skipLink" href="#searchWorkspace">Đến khu vực tìm bài hát</a>
+<div class="appShell">
+  <aside class="sidebar" aria-label="Điều hướng chính">
+    <a class="brand" href="/" aria-label="Sonara — trang chủ">
+      <span class="brandMark" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M6 12v4m5-9v14m6-17v20m5-13v6"/></svg></span>
+      <span>sonara<span class="brandSub">FIND YOUR MELODY</span></span>
+    </a>
+    <p class="navCaption">KHÔNG GIAN ÂM NHẠC</p>
+    <nav>
+      <a class="navItem active" href="#searchWorkspace"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>Tìm bài hát<span class="navDot"></span></a>
+      <a class="navItem" href="#libraryPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zm7 0h4v16h-4zm7 1 3-1 4 15-3 1z" transform="translate(-1 0)"/></svg>Thư viện của bạn</a>
+    </nav>
+    <div class="sidebarNote"><span class="noteIcon" aria-hidden="true">♪</span><strong>Bài hát bắt đầu từ<br>một giai điệu.</strong><p>Không nhớ tên? Hãy thử ngân nga đoạn bạn thích.</p></div>
+    <div class="localNote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><div><strong>Xử lý trên máy của bạn</strong><span>Bản thu không gửi ra ngoài</span></div></div>
+    <div class="sidebarFooter">SONARA <span>HUMMING LAB</span></div>
+  </aside>
+  <main>
+    <header class="topbar"><div class="breadcrumb">Không gian âm nhạc <span>/</span> <strong>Tìm bài hát</strong></div><div class="status"><i></i><span id="modelStatus">Đang kết nối…</span></div></header>
+    <section class="intro" aria-labelledby="heroTitle">
+      <div class="heroCopy"><p class="eyebrow"><span></span> LẮNG NGHE ĐIỀU BẠN NHỚ</p><h1 id="heroTitle">Một giai điệu.<br><span>Cả bài hát bạn nhớ.</span></h1><p>Ngân nga, hát hoặc tải một đoạn âm thanh.<br>Sonara giúp bạn tìm lại bài hát trong thư viện.</p><div class="heroTags"><span><b aria-hidden="true">✓</b> Không cần nhớ lời</span><span><b aria-hidden="true">✓</b> Nghe thử đoạn khớp</span></div></div>
+      <div class="soundIllustration" aria-hidden="true"><div class="soundTop"><span class="soundLogo">S.</span><span>THE SOUND OF YOUR MEMORY</span></div><svg class="heroWave" viewBox="0 0 360 110"><path class="waveGuide" d="M0 55h360"/><path d="M8 49v12m9-24v36m9-31v26m9-39v52m9-35v18m9-48v78m9-62v46m9-32v18m9-50v82m9-64v46m9-70v94m9-68v42m9-30v18m9-39v60m9-73v86m9-57v28m9-20v12m9-36v60m9-73v86m9-57v28m9-20v12m9-31v50m9-66v82m9-53v24m9-41v58m9-78v98m9-73v48m9-34v20m9-41v62m9-79v96m9-61v26m9-39v52m9-34v16m9-25v34m9-21v8m9-16v24m9-15v6m9-11v16"/></svg><div class="soundBottom"><span>HUM IT. FIND IT.</span><span class="soundTime">00:15 <i></i></span></div></div>
+    </section>
+    <div class="workspaceLabel"><h2>Bắt đầu tìm kiếm</h2><span>Một đoạn ngắn, một bài hát quen.</span></div>
+    <div class="columns" id="searchWorkspace">
+      <section class="card query" aria-labelledby="queryTitle">
+        <div class="sectionTitle"><span class="sectionIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0014 0v-1M12 19v3M8 22h8"/></svg></span><div><h2 id="queryTitle">Giai điệu của bạn</h2><p>Thu âm trực tiếp hoặc chọn file có sẵn</p></div><span class="stepLabel">01 / THU ÂM</span></div>
+        <div class="recordZone"><div class="micHalo"><button id="record" class="mic" aria-label="Bắt đầu ghi âm"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0014 0v-2M12 19v3M8 22h8"/></svg></button></div><strong id="recordLabel">Nhấn để bắt đầu ghi âm</strong><span id="recordHint">Ngân nga 8–15 giây, giữ giai điệu rõ</span><button id="stop" class="danger" hidden><span class="stopSquare" aria-hidden="true"></span>Dừng ghi âm <span id="timer">00:00</span></button><div class="recordTips"><span>Không cần nhạc nền</span><i></i><span>Ưu tiên nơi yên tĩnh</span></div></div>
+        <div class="divider"><span>HOẶC TẢI ÂM THANH</span></div>
+        <label class="fileLabel" for="queryFile"><span class="uploadIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg></span><span class="uploadText"><strong>Tải file humming</strong><span>WAV, MP3, FLAC · tối đa 120 giây</span></span><span class="uploadArrow" aria-hidden="true">↗</span></label><input id="queryFile" type="file" accept="audio/*" hidden>
+        <div id="queryPreview" class="preview" hidden><div class="previewTitle"><span id="queryName"></span><a id="downloadRecording" hidden>Tải bản thu</a></div><audio id="queryAudio" controls preload="metadata"></audio></div>
+        <div class="modeSection"><label class="searchMode" for="modelSelect">Model AI<select id="modelSelect" aria-describedby="modelHelp"></select></label><p id="modelHelp" class="modeHint">Lần đầu đổi model cần tạo chỉ mục riêng; những lần sau dùng cache.</p><label class="searchMode" for="searchMode">Cách so khớp<select id="searchMode" aria-describedby="searchModeHint"><option value="embedding">Model AI — đối chiếu</option><option value="cascade">Model AI Top K → Giai điệu DTW</option><option value="neural" disabled>Model v6.2 Top K → CNN</option><option value="neural_residual" disabled>Model v6.2 Top K → CNN Residual</option><option value="neural_residual_diverse" disabled>CNN Residual · 6 đoạn đa dạng</option><option value="neural_residual_rrf" disabled>CNN Residual · 6 đoạn đa dạng + RRF</option><option value="neural_hard_negatives" disabled>CNN Hard Negatives · epoch cuối</option><option value="neural_stage4" disabled>CNN Stage 4 · hai kênh</option><option value="neural_stage5" disabled>CNN Stage 5 · hai kênh</option><option value="neural_v7_stage4" disabled>v7 + CNN Stage 4 · thử nghiệm</option><option value="neural_v7_stage4_rrf" disabled>v7 + CNN Stage 4 · RRF</option><option value="neural_v7_finetuned" disabled>v7 + CNN fine-tuned · epoch cuối (thử nghiệm)</option></select></label><p id="searchModeHint" class="modeHint">Xếp hạng theo điểm tương đồng của model.</p></div>
+        <details class="customization"><summary><span>Tùy chỉnh audio humming</span><span class="summaryPlus" aria-hidden="true">+</span></summary><label><input id="trimSilence" type="checkbox"> Cắt im lặng ở hai đầu</label><label><input id="bandpass" type="checkbox"> Lọc tiếng ù và nhiễu cao (65–3500 Hz)</label><label class="searchMode" for="noiseReduction">Giảm nhiễu nền đều<select id="noiseReduction"><option value="0">Tắt — giữ tín hiệu</option><option value="0.4">Nhẹ</option><option value="0.8">Vừa</option></select></label><label><input id="micNoiseSuppression" type="checkbox"> Giảm nhiễu micro của trình duyệt (lần thu tiếp)</label><p class="muted">Thử từng tùy chọn và nghe lại audio sau xử lý. Lọc nhiễu có thể làm mất họa âm; không tách được nhạc nền.</p></details>
+        <button id="search" class="primary" disabled><span>Tìm trong thư viện</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button><div id="message" role="status" aria-live="polite"></div>
+      </section>
+      <aside class="card library" id="libraryPanel" aria-labelledby="libraryTitle">
+        <div class="sectionTitle"><span class="sectionIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h7m6-2v7m0-6 5-1v6"/><ellipse cx="15" cy="20" rx="2" ry="1.5"/><ellipse cx="20" cy="19" rx="2" ry="1.5"/></svg></span><div><h2 id="libraryTitle">Thư viện của bạn</h2><p>Những bài hát đang chờ được tìm lại</p></div><span id="songCount" class="pill">… bài</span></div>
+        <label class="librarySearch"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="libraryFilter" type="search" placeholder="Tìm trong thư viện…" aria-label="Lọc theo tên bài hát" autocomplete="off"></label>
+        <div class="libraryListLabel"><span>BÀI HÁT</span><span>NGHE THỬ</span></div>
+        <div id="librarySongs" tabindex="0" role="region" aria-label="Danh sách bài hát, cuộn để xem thêm"></div><p id="libraryEmpty" class="emptyState" role="status" hidden>Không có bài hát khớp với tên này.</p>
+        <div id="singleNotice" class="notice" hidden>Thư viện mới có 1 bài. Hãy thêm bài khác để kiểm tra khả năng phân biệt.</div>
+        <div class="libraryActions"><label class="secondary" for="songFile"><span aria-hidden="true">＋</span> Thêm bài hát</label><input id="songFile" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a" hidden><button id="reindex" class="textButton">↻ Làm mới thư viện</button></div>
+        <details class="libraryDetails"><summary>Tình trạng thư viện</summary><p id="branchStatus" class="branchStatus"></p><div class="pipeline"><h3>Kiểm tra nhanh bằng nhạc gốc</h3><p>Dùng một đoạn MP3 để kiểm tra hệ thống trước khi thử humming.</p><button id="selfTest" class="secondary">Chạy kiểm tra bằng MP3 gốc</button></div></details>
+        <div class="libraryFootnote"><span aria-hidden="true">◎</span> Nhạc được lập chỉ mục trên máy của bạn</div>
+      </aside>
+    </div>
+    <section class="results" id="resultsSection" hidden aria-labelledby="resultsTitle"><div class="resultsHeader"><div><p class="eyebrow">GỢI Ý DÀNH CHO BẠN</p><h2 id="resultsTitle">Kết quả so khớp</h2></div><span id="queryStats"></span></div><p id="resultKind" class="resultExplanation"></p>
+      <details class="searchDetails"><summary>Audio đã xử lý &amp; thông tin đối chiếu</summary><div id="processingPreview" class="preview" hidden><p id="processingStats" class="muted"></p><audio id="processedAudio" controls preload="none"></audio></div><p id="rankingDiagnostics" class="muted"></p></details><p id="processingWarnings" class="processingWarnings" role="status"></p>
+      <details id="coarseResults" class="searchDetails" hidden>
+        <summary>Top 20 trước khi xếp hạng lại</summary>
+        <p class="muted">Danh sách theo điểm model, trước khi CNN hoặc DTW chấm. Để tính Recall@20, đếm số bản thu có bài đúng trong danh sách này rồi chia cho tổng số bản thu.</p>
+        <ol id="coarseList"></ol>
+      </details>
+      <div id="results"></div>
+      <button id="toggleTop20" class="secondary" type="button" aria-controls="results" aria-expanded="false" hidden>Xem tới Top 20</button><button id="retrySearch" class="secondary" type="button" hidden>Chưa thấy bài đúng? Tìm lại với K = 40</button><p class="scoreNote">Điểm <span id="scoreName">so khớp</span> dùng để xếp hạng, không phải phần trăm chắc chắn. Hãy nghe đoạn gợi ý để xác nhận.</p>
+      <details id="feedbackPanel" class="card feedbackPanel" hidden><summary><div><span class="feedbackEyebrow">PHẢN HỒI CỦA BẠN</span><h3>Đã tìm đúng bài hát?</h3><p>Chọn bài đúng để giúp cải thiện những lần tìm sau.</p></div><span class="feedbackOpen" aria-hidden="true">＋</span></summary><div class="feedbackContent"><p class="muted">Bạn có thể chọn bài đúng trong toàn thư viện, kể cả khi cả top 5 đều sai.</p><label class="feedbackField" for="correctSong">Bài hát đúng<select id="correctSong"><option value="">Chọn bài đúng…</option></select></label><label class="feedbackCheck"><input id="confirmWrong" type="checkbox"> Tôi đã kiểm tra: những bài khác đang hiển thị trong top 5 đều sai</label><div class="feedbackGrid"><label class="feedbackField" for="speaker">Mã người thu (tùy chọn)<input id="speaker" maxlength="80" placeholder="Ví dụ: nguoi_01"></label><label class="feedbackField" for="feedbackSplit">Dùng mẫu này cho<select id="feedbackSplit"><option value="train">Huấn luyện / phát triển</option><option value="holdout">Đánh giá riêng — không huấn luyện</option></select></label></div><label class="feedbackField" for="feedbackNote">Ghi chú (tùy chọn)<input id="feedbackNote" maxlength="1000" placeholder="Đoạn điệp khúc, phòng có quạt…"></label><p class="muted">Khi lưu, audio và nhãn được giữ trên máy để chuẩn bị huấn luyện. Model chưa tự học ngay. Cùng một bản thu phải thuộc cùng một tập dữ liệu.</p><button id="saveFeedback" class="secondary">Lưu audio và nhãn đúng</button><p id="feedbackStatus" role="status" aria-live="polite" class="muted"></p></div></details>
+    </section>
+    <footer><span class="footerBrand">sonara<span>Âm nhạc bạn nhớ. Giai điệu bạn hát.</span></span><span>Conformer · Humming retrieval <i></i> Local demo</span></footer>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

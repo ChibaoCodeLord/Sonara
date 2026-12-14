@@ -1,0 +1,14 @@
+{
+  "name": "sonara",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Sonara Music Platform — Khởi động đồng thời Backend, Frontend và Python QBH Engine",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-all.mjs",
+    "start": "node scripts/dev-all.mjs",
+    "dev:backend": "npm --prefix Backend run dev",
+    "dev:frontend": "npm --prefix Frontend/website run dev -- --port 5173",
+    "dev:qbh": "node scripts/dev-all.mjs --only qbh"
+  }
+}

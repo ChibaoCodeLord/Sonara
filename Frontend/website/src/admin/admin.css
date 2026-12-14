@@ -1300,8 +1300,63 @@
   border-color: #E5383B;
   color: #FFFFFF;
 }
-.ad-button.primary:hover {
+.ad-button.primary:hover:not(:disabled) {
   background: #F04F52;
+}
+.ad-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.ad-nav-group a.active {
+  background: rgba(229, 56, 59, 0.12);
+  color: #E5383B;
+  box-shadow: inset 3px 0 #E5383B;
+}
+.ad-light .ad-nav-group a.active {
+  background: rgba(196, 43, 46, 0.1);
+  color: #C42B2E;
+  box-shadow: inset 3px 0 #C42B2E;
+}
+.ad-stat-icon {
+  background: rgba(229, 56, 59, 0.12);
+  color: #E5383B;
+}
+.ad-light .ad-stat-icon {
+  background: rgba(196, 43, 46, 0.1);
+  color: #C42B2E;
+}
+.ad-stat strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 23px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.ad-dialog {
+  width: min(680px, calc(100% - 32px));
+}
+.ad-sidebar {
+  padding: 20px 14px 16px;
+}
+.ad-nav-group {
+  margin-top: 15px;
+}
+.ad-nav-group a {
+  padding: 7px 11px;
+  font-size: 13px;
+}
+.ad-content {
+  padding: 22px 28px 40px;
+}
+.ad-page-head {
+  margin-bottom: 18px;
+}
+.ad-stats {
+  margin-bottom: 18px;
+}
+.ad-stat {
+  padding: 16px 18px;
+}
+.ad-panel-head {
+  padding: 16px 20px;
 }
 .ad-table tbody tr {
   height: 44px;
@@ -1374,4 +1429,716 @@
 .ad-cmd-item small {
   color: rgb(var(--text-muted));
   font-size: 11px;
+}
+
+/* ============================================================================
+ * AI Hum Search Workbench (Integrated Web Demo + Batch Indexing + Model CRUD)
+ * ========================================================================== */
+.ad-hum-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px;
+  margin-bottom: 20px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+  scrollbar-width: none;
+}
+.ad-hum-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ad-hum-tabs button {
+  flex: 1 1 0;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 14px;
+  min-height: 38px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgb(var(--text-secondary));
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ad-hum-tabs button:hover {
+  background: rgb(var(--bg-surface) / 0.65);
+  color: rgb(var(--text-primary));
+}
+.ad-hum-tabs button.is-active {
+  background: rgb(var(--bg-surface));
+  border-color: rgb(var(--border));
+  color: rgb(var(--text-primary));
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 #E5383B;
+}
+.ad-hum-tabs button.is-active svg {
+  color: #E5383B;
+}
+.ad-light .ad-hum-tabs button.is-active {
+  box-shadow: inset 0 -2px 0 #C42B2E;
+}
+.ad-light .ad-hum-tabs button.is-active svg {
+  color: #C42B2E;
+}
+
+.ad-hum-lab-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 20px;
+  align-items: stretch;
+}
+.ad-hum-lab-grid > .ad-panel {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+@media (max-width: 1100px) {
+  .ad-hum-lab-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ad-hum-query-col,
+.ad-hum-results-col {
+  display: grid;
+  gap: 16px;
+}
+.ad-hum-select-stack {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.ad-hum-select-stack .ad-field {
+  margin-bottom: 0;
+}
+.ad-hum-select-stack select {
+  width: 100%;
+  min-height: 40px;
+}
+
+.ad-hum-rec-zone {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px;
+  border-radius: 10px;
+  background: rgb(var(--bg-elevated));
+  border: 1px solid rgb(var(--border));
+}
+.ad-hum-rec-zone.is-recording {
+  border-color: #E5383B;
+}
+.ad-hum-mic-btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 0;
+  background: #E5383B;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ad-hum-mic-btn:hover:not(:disabled) {
+  background: #F04F52;
+}
+.ad-hum-mic-btn.is-active {
+  background: #C92C30;
+  box-shadow: 0 0 0 6px rgba(229, 56, 59, 0.2);
+}
+.ad-hum-rec-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.ad-hum-rec-copy strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ad-hum-rec-copy span {
+  font-size: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-timer {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 18px;
+  font-weight: 600;
+  color: #E5383B;
+}
+
+.ad-hum-file-drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: 10px;
+  border: 1px dashed rgb(var(--border));
+  background: rgb(var(--bg-field));
+  cursor: pointer;
+}
+.ad-hum-file-drop:hover {
+  border-color: #E5383B;
+  background: rgb(var(--bg-elevated));
+}
+.ad-hum-file-drop input {
+  display: none;
+}
+.ad-hum-file-drop strong {
+  display: block;
+  font-size: 13px;
+}
+.ad-hum-file-drop small {
+  color: rgb(var(--text-muted));
+  font-size: 12px;
+}
+
+.ad-hum-audio-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+  display: grid;
+  gap: 8px;
+}
+.ad-hum-audio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-audio-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ad-hum-audio-box audio {
+  width: 100%;
+  height: 36px;
+}
+
+.ad-hum-details {
+  border: 1px solid rgb(var(--border));
+  border-radius: 10px;
+  background: rgb(var(--bg-field));
+}
+.ad-hum-details summary {
+  list-style: none;
+  padding: 11px 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ad-hum-details summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ad-hum-options,
+.ad-hum-diag-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid rgb(var(--border));
+  display: grid;
+  gap: 10px;
+}
+.ad-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ad-check-row input[type="checkbox"] {
+  accent-color: #E5383B;
+  width: 16px;
+  height: 16px;
+}
+
+.ad-hum-status {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgb(var(--bg-elevated));
+  border: 1px solid rgb(var(--border));
+  font-size: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-status.is-error {
+  border-color: rgba(255, 107, 122, 0.45);
+  color: #FF6B7A;
+}
+.ad-light .ad-hum-status.is-error {
+  border-color: rgba(180, 35, 54, 0.35);
+  color: #B42336;
+}
+.ad-hum-note-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(232, 163, 23, 0.4);
+  background: rgba(232, 163, 23, 0.08);
+  font-size: 12px;
+  color: #E8A317;
+}
+.ad-light .ad-hum-note-banner {
+  color: #9A6700;
+}
+
+.ad-hum-empty-results {
+  flex: 1;
+  padding: 36px 24px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-empty-results h3 {
+  font-size: 16px;
+  color: rgb(var(--text-primary));
+}
+.ad-hum-empty-results p {
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ad-hum-mini-specs {
+  margin-top: 14px;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  text-align: left;
+}
+.ad-hum-mini-specs > div {
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+}
+.ad-hum-mini-specs span {
+  display: block;
+  font-size: 11px;
+  color: rgb(var(--text-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ad-hum-mini-specs strong {
+  display: block;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ad-hum-stat-success {
+  color: #3DB46D;
+}
+.ad-light .ad-hum-stat-success {
+  color: #15803D;
+}
+
+.ad-hum-diag-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ad-hum-diag-metrics > div {
+  min-width: 0;
+  overflow: hidden;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-surface));
+}
+.ad-hum-diag-metrics span {
+  display: block;
+  font-size: 11px;
+  color: rgb(var(--text-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ad-hum-diag-metrics strong {
+  display: block;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ad-hum-coarse-list {
+  margin: 0;
+  padding: 10px 14px 14px 28px;
+  border-top: 1px solid rgb(var(--border));
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+.ad-hum-coarse-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ad-hum-coarse-list code {
+  font-family: "IBM Plex Mono", monospace;
+  color: rgb(var(--text-secondary));
+}
+
+.ad-hum-match-list {
+  display: grid;
+  gap: 10px;
+}
+.ad-hum-match-card {
+  display: flex;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+  align-items: flex-start;
+}
+.ad-hum-match-card.is-top1 {
+  border-color: rgba(229, 56, 59, 0.55);
+}
+.ad-hum-match-rank {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 16px;
+  font-weight: 700;
+  color: rgb(var(--text-muted));
+  padding-top: 2px;
+}
+.ad-hum-match-card.is-top1 .ad-hum-match-rank {
+  color: #E5383B;
+}
+.ad-hum-match-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.ad-hum-match-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ad-hum-match-title-row strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ad-mono-score,
+.ad-mono-pill {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgb(var(--bg-surface));
+  border: 1px solid rgb(var(--border));
+}
+.ad-hum-excerpt-audio {
+  width: 100%;
+  height: 34px;
+}
+.ad-hum-saved-note {
+  font-size: 12px;
+  color: #3DB46D;
+}
+.ad-light .ad-hum-saved-note {
+  color: #15803D;
+}
+
+/* Batch Indexing & Library Pool */
+.ad-hum-indexing-wrap,
+.ad-hum-models-wrap {
+  display: grid;
+  gap: 20px;
+}
+.ad-hum-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px 20px 0;
+}
+.ad-hum-source-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+  color: rgb(var(--text-secondary));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ad-hum-source-tabs button.is-active {
+  border-color: #E5383B;
+  color: rgb(var(--text-primary));
+  background: rgba(229, 56, 59, 0.12);
+}
+
+.ad-hum-batch-box {
+  margin: 16px 20px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-elevated));
+  display: grid;
+  gap: 14px;
+}
+.ad-hum-batch-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.ad-hum-batch-summary > div {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgb(var(--bg-surface));
+  border: 1px solid rgb(var(--border));
+}
+.ad-hum-batch-summary span {
+  display: block;
+  font-size: 11px;
+  color: rgb(var(--text-muted));
+}
+.ad-hum-batch-summary strong {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 16px;
+}
+.ad-hum-seq-highlight {
+  color: #E5383B;
+}
+
+.ad-hum-batch-controls {
+  display: grid;
+  gap: 10px;
+}
+.ad-hum-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-chip {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-surface));
+  color: rgb(var(--text-primary));
+  font-size: 12px;
+  font-family: "IBM Plex Mono", monospace;
+  cursor: pointer;
+}
+.ad-hum-chip.is-active {
+  background: #E5383B;
+  border-color: #E5383B;
+  color: #ffffff;
+}
+.ad-hum-batch-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+.ad-hum-batch-inputs label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ad-hum-num-input,
+.ad-hum-jump-input {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-field));
+  color: rgb(var(--text-primary));
+  font-family: "IBM Plex Mono", monospace;
+}
+.ad-hum-num-input {
+  width: 88px;
+}
+.ad-hum-jump-wrap {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ad-hum-jump-input {
+  width: 170px;
+}
+
+.ad-hum-selection-bar {
+  margin: 0 20px 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(229, 56, 59, 0.5);
+  background: rgba(229, 56, 59, 0.1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.ad-hum-selection-bar code {
+  font-family: "IBM Plex Mono", monospace;
+}
+.ad-table tr.is-selected-row td {
+  background: rgba(229, 56, 59, 0.08);
+}
+.ad-hum-seq-code {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  color: rgb(var(--text-secondary));
+}
+.ad-hum-track-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ad-hum-track-cell img {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.ad-hum-track-cell strong {
+  display: block;
+  font-size: 13px;
+}
+.ad-hum-track-cell small {
+  color: rgb(var(--text-muted));
+  font-size: 11px;
+}
+
+.ad-hum-model-cell strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.ad-hum-model-cell small {
+  color: rgb(var(--text-muted));
+  font-size: 11px;
+}
+.ad-hum-active-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #E5383B;
+  color: #ffffff;
+}
+.ad-hum-row-actions {
+  display: inline-flex;
+  gap: 6px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+.ad-hum-row-actions .ad-button {
+  padding: 6px 10px;
+  min-height: 32px;
+  font-size: 12px;
+}
+.ad-hum-system-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.ad-hum-system-config-grid .ad-field {
+  margin-bottom: 0;
+}
+.ad-hum-system-config-grid select {
+  width: 100%;
+  min-height: 40px;
+}
+@media (max-width: 960px) {
+  .ad-hum-system-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.ad-hum-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ad-hum-field-head label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ad-hum-best-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 56, 59, 0.45);
+  background: rgba(229, 56, 59, 0.1);
+  color: #E5383B;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ad-light .ad-hum-best-btn {
+  color: #C42B2E;
+  border-color: rgba(196, 43, 46, 0.4);
+  background: rgba(196, 43, 46, 0.08);
+}
+.ad-hum-best-btn:hover:not(:disabled) {
+  background: #E5383B;
+  color: #ffffff;
+}
+.ad-hum-best-btn.is-selected {
+  border-color: rgba(61, 180, 109, 0.45);
+  background: rgba(61, 180, 109, 0.12);
+  color: #3DB46D;
+  cursor: default;
+}
+.ad-light .ad-hum-best-btn.is-selected {
+  color: #15803D;
+}
+.ad-hum-modal-form {
+  display: grid;
+  gap: 12px;
+}
+.ad-hum-mode-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-width: 900px) {
+  .ad-hum-batch-summary,
+  .ad-hum-diag-metrics,
+  .ad-hum-mini-specs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

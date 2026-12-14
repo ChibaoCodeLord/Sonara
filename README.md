@@ -51,8 +51,12 @@ Sonara/
 │       │   ├── store/        # Zustand stores (App, Player, Theme)
 │       │   └── utils/        # API client thống nhất (/api/v1)
 │       └── tests/            # Unit & integration tests (node --test, player, workspace)
-├── qbh_ml/                   # Mô-đun Python/ML nhận diện giai điệu Query-by-Humming
-└── screenshots/              # Ảnh chụp toàn màn hình Desktop (1440px) cho 59 màn hình theo 3 role
+├── qbh_engine/               # Python QBH Engine cục bộ (cổng 7860: v3/v6/v7/v8, DTW Cascade, CNN Reranker)
+├── qbh_ml/                   # Mô-đun Python/ML huấn luyện & đánh giá Query-by-Humming
+├── scripts/
+│   └── dev-all.mjs           # Script khởi chạy đồng thời Backend + Frontend + Python QBH Engine
+├── package.json              # Lệnh 1-chạm `npm run dev` khởi động cả 3 dịch vụ
+└── screenshots/              # Ảnh chụp toàn màn hình Desktop (1440px) theo 3 role
     ├── user/
     ├── creator/
     └── admin/
@@ -80,16 +84,22 @@ cd Backend
 npm run seed:roles
 ```
 
-3. **Khởi chạy Backend API (cổng `5000`):**
+3. **Khởi chạy đồng thời cả 3 dịch vụ bằng 1 lệnh duy nhất (Khuyên dùng):**
 ```bash
-cd Backend
 npm run dev
 ```
+*(Chạy tại thư mục gốc `Sonara/`, hoặc dùng `npm run dev:all` từ `Backend/` hay `Frontend/website/` để bật cùng lúc Backend cổng `5000`, Web Frontend cổng `5173` và Python QBH Engine cổng `7860` với model tốt nhất `qbh_final_v8_finetune_best.pth`).*
 
-4. **Khởi chạy Web Frontend (cổng `5173`, proxy `/api` → `http://127.0.0.1:5000`):**
+4. **Hoặc khởi chạy từng dịch vụ riêng lẻ:**
 ```bash
-cd Frontend/website
-npm run dev -- --port 5173
+# Terminal 1 — Backend API (cổng 5000)
+cd Backend && npm run dev
+
+# Terminal 2 — Web Frontend (cổng 5173, proxy /api → 127.0.0.1:5000)
+cd Frontend/website && npm run dev -- --port 5173
+
+# Terminal 3 — Python QBH Engine (cổng 7860)
+cd qbh_engine && python -u run_demo.py --no-browser --port 7860 --search-mode cascade --checkpoint checkpoints/qbh_final_v8_finetune_best.pth --corpus demo_library
 ```
 
 Truy cập ứng dụng tại: `http://localhost:5173`
@@ -383,10 +393,31 @@ Cổng điều hành mật độ thông tin cao (`44px` row density), thanh tìm
 
 ![Admin Users](screenshots/admin/13_admin_users.png)
 
-#### 14. Giám sát AI Hum Search (`/admin/hum-ops`)
-- **Chức năng:** Theo dõi tỷ lệ bài hát đã lập chỉ mục QBH, phiên bản mô hình đang chạy (`conformer-bytehum-v8.2`), độ chính xác Top-1 / Top-5, độ trễ trung bình, kích hoạt lập lại chỉ mục và danh sách các truy vấn thất bại/phản hồi sai.
+#### 14. AI Hum Search — Phòng Lab, Nạp Chỉ Mục & Quản Lý Model (`/admin/hum`)
+Màn hình tác nghiệp trung tâm cho hệ thống nhận diện giai điệu QBH, gồm 4 phân hệ:
 
-![Admin Hum Ops](screenshots/admin/14_admin_hum.png)
+- **14a. Phòng Lab Test Humming (`/admin/hum` · Tab `Test Humming (Demo)`):**
+  - Thu âm trực tiếp WAV PCM 16-bit qua AudioWorklet hoặc tải lên file audio (WAV/MP3/FLAC/OGG/M4A), hỗ trợ tiền xử lý (cắt khoảng lặng, lọc dải thông 65–3500 Hz, giảm nhiễu nền).
+  - Cho phép chuyển trực tiếp **Kho bài hát tìm kiếm** giữa **Catalog DB MongoDB (531 bài)** và **Thư viện MP3 Demo (257 bài)**, chọn model để test kèm nút 1-chạm **Chọn bản tốt nhất (`QBH v8`)**, chọn chế độ so khớp (`2 Phase: Model AI Top K → DTW`, `1 Phase Embedding`, `Hybrid RRF`, `CNN Stage 4/5`) và chạy **Self-test bằng MP3 gốc** để đối chiếu Top-1/Top-5 kèm audio preview tại đúng đoạn khớp.
+
+![Admin Hum Lab](screenshots/admin/14_admin_hum.png)
+
+- **14b. Nạp & Tích chọn bài hát (`/admin/hum` · Tab `Nạp & Tích chọn bài hát`):**
+  - Chuyển đổi quản lý chỉ mục giữa **Catalog Sonara MongoDB (531 bài Cloudinary — tự động tải audio MP3 về `qbh_engine/catalog_library/` khi nạp)** và **Thư viện MP3 Demo (257 bài)**.
+  - Hỗ trợ nạp nhanh theo số lượng (`50 / 100 / 200 / 300 bài`) từ vị trí `#STT` bất kỳ, nạp tiếp nối từ bài chưa nạp (`#301, #302...`), nạp theo dải `#từ–#đến`, nhảy tới `#STT`, tích chọn từng dòng hoặc giữ `Shift` chọn hàng loạt, và upload thêm file audio mới.
+
+![Admin Hum Batch Indexing](screenshots/admin/14b_admin_hum_indexing.png)
+
+- **14c. Quản lý & Chọn Model AI hệ thống (`/admin/hum` · Tab `Model AI hệ thống`):**
+  - Cấu hình đồng bộ cho cả Người nghe và Admin: Model mặc định toàn hệ thống, Chế độ so khớp mặc định, `Cascade Top K` (`20 / 40`) và Kho bài hát mặc định (`Catalog DB MongoDB` hoặc `Thư viện MP3 Demo`), kèm nút 1-chạm **Chọn model tốt nhất (`QBH v8 · HumTrans Finetuned`)**.
+  - Liệt kê các checkpoint thực tế có trong `qbh_engine/checkpoints/` (tự động đồng bộ & lọc bỏ bản trùng SHA-256 / không tồn tại), hỗ trợ thêm model mới (upload `.pt/.pth/.zip`), sửa metadata/metrics, kích hoạt hoặc xóa, cùng bảng theo dõi 6 module `CNN Reranker`.
+
+![Admin Hum Models](screenshots/admin/14c_admin_hum_models.png)
+
+- **14d. Giám sát & Truy vấn lỗi (`/admin/hum` · Tab `Giám sát & Lỗi`):**
+  - Theo dõi danh sách các truy vấn nhận diện thất bại hoặc được đánh dấu sai từ cả Người nghe và Phòng Lab Admin (nguồn, chế độ so khớp, model, độ khớp và thời gian).
+
+![Admin Hum Monitoring](screenshots/admin/14d_admin_hum_monitoring.png)
 
 #### 15. Nguồn dữ liệu Catalog (`/admin/ingestion`)
 - **Chức năng:** Giám sát các trình đồng bộ dữ liệu ngoài (Cloudinary, Spotify, MusicBrainz, Archive, YouTube), trạng thái lần chạy gần nhất, số bản ghi và nút chạy đồng bộ lại.
@@ -432,6 +463,10 @@ Cổng điều hành mật độ thông tin cao (`44px` row density), thanh tìm
 
 ## 6. Kiểm thử tự động
 
+- **Python QBH Engine syntax check:**
+  ```bash
+  cd qbh_engine && python -m py_compile engine.py run_demo.py
+  ```
 - **Backend syntax & startup check:**
   ```bash
   cd Backend && npm test

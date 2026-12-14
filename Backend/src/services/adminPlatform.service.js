@@ -194,18 +194,46 @@ export async function resolveDmca(actor, id, body = {}) {
 }
 
 export async function humAdminStats() {
-  const [totalTracks, indexedTracks, logs, failedLogs] = await Promise.all([
+  const adminHum = await import('./adminHum.service.js');
+  const [{ config, activeModel }, totalTracks, qbhIndexedCount, demoFiles, pyState, logs, failedLogs] = await Promise.all([
+    adminHum.ensureQbhSetup(),
     Track.countDocuments({ deleted_at: null }),
-    Track.countDocuments({ deleted_at: null, hum_index_opt_in: { $ne: false } }),
+    Track.countDocuments({ deleted_at: null, qbh_indexed: true }),
+    adminHum.listDemoLibraryFiles(),
+    adminHum.qbhFetch('/api/state', {}, 2000),
     HumLog.find().sort({ created_at: -1 }).limit(200).lean(),
     HumLog.find({ $or: [{ status: 'no_match' }, { feedback: 'incorrect' }] }).populate('matched_track_id', 'title').sort({ created_at: -1 }).limit(25).lean(),
   ]);
-  const avgLatency = logs.length ? Math.round(logs.reduce((s, l) => s + (l.latency_ms || 180), 0) / logs.length) : 164;
+  const activeCorpus = config.active_corpus || 'demo_library';
+  const engineCorpus = pyState.ok ? (pyState.data?.corpus_source || 'demo_library') : null;
+  const demoCached = await adminHum.readDemoLibraryCachedCount(engineCorpus === 'demo_library' ? pyState.data?.songs : null);
+  const demoTotal = demoFiles.length;
+  const demoIndexed = engineCorpus === 'demo_library' && pyState.ok
+    ? (pyState.data?.songs?.length ?? demoCached)
+    : demoCached;
+  const corpusTotal = activeCorpus === 'catalog' ? totalTracks : demoTotal;
+  const corpusIndexed = activeCorpus === 'catalog' ? qbhIndexedCount : demoIndexed;
+  const avgLatency = logs.length ? Math.round(logs.reduce((s, l) => s + (l.latency_ms || 180), 0) / logs.length) : (activeModel?.metrics?.avg_latency_ms || 164);
   return {
-    total_tracks: totalTracks,
-    indexed_tracks: indexedTracks,
-    active_model: 'conformer-bytehum-v8.2',
-    metrics: { top1_accuracy: 88.4, top5_accuracy: 96.1, avg_latency_ms: avgLatency },
+    active_corpus: activeCorpus,
+    total_tracks: corpusTotal,
+    indexed_tracks: corpusIndexed,
+    catalog_total: totalTracks,
+    catalog_indexed: qbhIndexedCount,
+    qbh_indexed_tracks: qbhIndexedCount,
+    demo_total: demoTotal,
+    demo_indexed: demoIndexed,
+    engine_online: pyState.ok,
+    engine_corpus: engineCorpus,
+    engine_indexing: pyState.ok ? (pyState.data?.indexing || null) : null,
+    active_model: config.active_model_code,
+    active_model_name: activeModel?.name || config.active_model_code,
+    default_search_mode: config.default_search_mode || 'cascade',
+    metrics: {
+      top1_accuracy: activeModel?.metrics?.top1_accuracy ?? 88.4,
+      top5_accuracy: activeModel?.metrics?.top5_accuracy ?? 96.1,
+      avg_latency_ms: avgLatency,
+    },
     daily_chart: Array.from({ length: 14 }).map((_, i) => ({
       date: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(5, 10),
       queries: 420 + ((i * 73) % 190),
@@ -213,7 +241,9 @@ export async function humAdminStats() {
     })),
     failed_queries: failedLogs.map(f => ({
       id: String(f._id),
-      mode: f.mode,
+      mode: f.search_mode || f.mode,
+      model_version: f.model_version,
+      is_admin_test: Boolean(f.is_admin_test),
       confidence: f.confidence,
       feedback: f.feedback,
       track_title: f.matched_track_id?.title || 'Không xác định',
