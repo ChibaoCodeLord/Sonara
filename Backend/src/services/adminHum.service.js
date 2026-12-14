@@ -52,6 +52,7 @@ export function verifyHumAudioSignature(resourceKey, exp, sig) {
 const VALID_MODES = [
   'embedding',
   'cascade',
+  'two_model_cnn',
   'hybrid',
   'melody',
   'neural',
@@ -74,7 +75,7 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH v8 (256D · Multi-Tempo Shingle + CSLS)',
     description: 'Bản tinh chỉnh mới nhất trên tập HumTrans (Recall@1 70.1%, MRR 0.758). Khuyên dùng với chế độ 2 Phase DTW Cascade.',
     checkpoint_file: 'qbh_final_v8_finetune_best.pth',
-    supported_modes: ['cascade', 'embedding', 'hybrid'],
+    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
     default_search_mode: 'cascade',
     default_cascade_k: 20,
     metrics: { top1_accuracy: 70.1, top5_accuracy: 82.0, validation_mrr: 0.758, avg_latency_ms: 162 },
@@ -89,7 +90,7 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH v8 (256D · Diag Shingle 41f)',
     description: 'Checkpoint v8 huấn luyện mới nhất theo seed 123 (Epoch 40, Recall@1 69.1%, MRR 0.750) với CSLS hubness.',
     checkpoint_file: 'qbh_final_v8_seed123_best.pth',
-    supported_modes: ['cascade', 'embedding', 'hybrid'],
+    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
     default_search_mode: 'cascade',
     default_cascade_k: 20,
     metrics: { top1_accuracy: 69.1, top5_accuracy: 81.9, validation_mrr: 0.75, avg_latency_ms: 160 },
@@ -104,7 +105,7 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH v8 Baseline (256D · Diag Shingle)',
     description: 'Bản nền QBH v8 chuẩn trước khi fine-tune HumTrans (Epoch 39, MRR 0.741).',
     checkpoint_file: 'qbh_final_v8_base_best.pth',
-    supported_modes: ['cascade', 'embedding', 'hybrid'],
+    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
     default_search_mode: 'cascade',
     default_cascade_k: 20,
     metrics: { top1_accuracy: 68.9, top5_accuracy: 79.7, validation_mrr: 0.741, avg_latency_ms: 159 },
@@ -149,7 +150,7 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH (0.5 Local MaxMean + 0.5 Global Max)',
     description: 'Cân bằng 50/50 giữa cực đại cục bộ và toàn cục với CQT floor -80 dB.',
     checkpoint_file: 'qbh_final_v6_1_best.pth',
-    supported_modes: ['cascade', 'embedding', 'hybrid'],
+    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
     default_search_mode: 'cascade',
     default_cascade_k: 20,
     metrics: { top1_accuracy: 87.9, top5_accuracy: 95.4, validation_mrr: 0.896, avg_latency_ms: 152 },
@@ -1304,6 +1305,7 @@ export async function adminTestSearch(actor, file, body = {}) {
   await ensurePythonSyncedForTest(modelCode, corpusSource);
 
   // Forward raw audio bytes to Python QBH Engine `/api/search` (same contract as demo/run_demo.py)
+  const pyTimeoutMs = (searchMode === 'two_model_cnn' || searchMode.startsWith('neural')) ? 90000 : 30000;
   const pyResp = await qbhFetch('/api/search', {
     method: 'POST',
     headers: {
@@ -1317,7 +1319,7 @@ export async function adminTestSearch(actor, file, body = {}) {
       }),
     },
     body: file.buffer,
-  }, 25000);
+  }, pyTimeoutMs);
 
   if (pyResp.ok && pyResp.data?.results) {
     const pyData = pyResp.data;

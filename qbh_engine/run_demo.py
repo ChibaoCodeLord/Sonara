@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--checkpoint')
     parser.add_argument('--no-browser',action='store_true')
     parser.add_argument('--device',choices=['cpu','cuda'])
-    parser.add_argument('--search-mode',choices=['embedding','melody','hybrid','cascade','neural','neural_residual','neural_residual_diverse','neural_residual_rrf','neural_hard_negatives','neural_stage4','neural_stage5','neural_v7_stage4','neural_v7_stage4_rrf','neural_v7_finetuned'],default='hybrid')
+    parser.add_argument('--search-mode',choices=['embedding','melody','hybrid','cascade','two_model_cnn','neural','neural_residual','neural_residual_diverse','neural_residual_rrf','neural_hard_negatives','neural_stage4','neural_stage5','neural_v7_stage4','neural_v7_stage4_rrf','neural_v7_finetuned'],default='hybrid')
     parser.add_argument('--stem-root',type=Path)
     parser.add_argument('--feedback-dir',type=Path,help='Thư mục nhãn/audio phản hồi; mặc định demo/feedback')
     parser.add_argument('--corpus',choices=['demo_library','catalog'],default='demo_library',help='Nguồn thư viện đối chiếu')

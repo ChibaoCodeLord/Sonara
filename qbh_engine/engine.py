@@ -21,7 +21,7 @@ AUDIO_EXTENSIONS={'.mp3','.wav','.flac','.ogg','.m4a'}
 DIVERSE_MODES=('neural_residual_diverse','neural_residual_rrf')
 FUSION_MODES=('neural_residual_rrf','neural_v7_stage4_rrf')
 NEURAL_MODES=('neural','neural_residual','neural_hard_negatives','neural_stage4','neural_stage5','neural_v7_stage4','neural_v7_stage4_rrf','neural_v7_finetuned',*DIVERSE_MODES)
-SEARCH_MODES=('embedding','melody','hybrid','cascade',*NEURAL_MODES)
+SEARCH_MODES=('embedding','melody','hybrid','cascade','two_model_cnn',*NEURAL_MODES)
 DIVERSE_WINDOWS=6
 WINDOW_OVERLAP_PENALTY=.15
 NEURAL_RRF_K=10.
@@ -64,6 +64,7 @@ class DemoEngine:
         self._rebuild_lock=threading.Lock()
         self._rebuild_cancel=threading.Event()
         self._bg_thread=None
+        self._cross_reranker=None
         self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':0,'total':0,'current':'','error':None}
         self.stem_root=Path(stem_root) if stem_root else ROOT/'stems'
         self.melody_cache=MelodyCache(ROOT/'.cache/melody')
@@ -209,6 +210,7 @@ class DemoEngine:
         self.info['neural_v7_stage4_rrf_available']=self.info['neural_v7_stage4_available']
         for mode in DIVERSE_MODES:
             self.info[f'{mode}_available']=self.info['neural_residual_available']
+        self.info['two_model_cnn_available']=(ROOT/'checkpoints/qbh_final_v6_2_best.pth').is_file() and (ROOT/'checkpoints/cnn_stage5.zip').is_file()
         if search_mode in NEURAL_MODES and not self.info[f'{search_mode}_available']:
             raise ValueError('Chế độ CNN không khả dụng với checkpoint đang chọn')
         self.songs={}
@@ -399,6 +401,39 @@ class DemoEngine:
         (ROOT/'.cache/library_index.json').write_text(raw,encoding='utf-8')
         (ROOT/f'.cache/library_index_{self.corpus_source}.json').write_text(raw,encoding='utf-8')
 
+    def _get_cross_model_reranker(self):
+        if self.neural_stage5 is not None:
+            return self.neural_stage5
+        if self._cross_reranker is not None:
+            return self._cross_reranker
+        v62_ckpt=(ROOT/'checkpoints/qbh_final_v6_2_best.pth').resolve()
+        cnn_zip=(ROOT/'checkpoints/cnn_stage5.zip').resolve()
+        if not v62_ckpt.is_file() or not cnn_zip.is_file():
+            raise ValueError('Thiếu qbh_final_v6_2_best.pth hoặc cnn_stage5.zip để chạy Phase 2 CNN.')
+        raw=torch.load(v62_ckpt,map_location='cpu',weights_only=False)
+        backbone={k[len('feature_extractor.'):]:v for k,v in raw['model_state_dict'].items() if k.startswith('feature_extractor.')}
+        hp={'input_dim':96,'embed_dim':128,'encoder':{'output_dims':128,'num_blocks':6,'attention_dim':256},
+            'pool_type':'attention','ce':{'output_dims':30000,'weight':1.,'gamma':2},
+            'triplet':{'margin':.3,'weight':.1},'center':{'weight':0.}}
+        secondary_model=Model(hp)
+        secondary_model.load_state_dict(backbone,strict=True)
+        secondary_model.to(self.device).eval()
+        cqt=CQTExtractor(sample_rate=16000,target_frames=83)
+        cqt.cqt_impl.floor_db=-80.0
+        class _SecondaryHost:
+            pass
+        host=_SecondaryHost()
+        host.device=self.device
+        host.model=secondary_model
+        host.cqt=cqt
+        host.checkpoint_hash=file_hash(v62_ckpt)
+        host.preprocessing=dict(EXPECTED_PREPROCESSING,floor_db=-80.0)
+        host.cache_dir=self.cache_dir
+        host.load_wave=self.load_wave
+        from neural_reranker import NeuralReranker
+        self._cross_reranker=NeuralReranker(host,cnn_zip,residual=True,two_channel=True)
+        return self._cross_reranker
+
     def search_wave(self,y,duration,query_kind='uploaded_humming',search_mode=None,top_k=5,cascade_k=None):
         songs_snapshot=list(self.songs.values())
         if not songs_snapshot:
@@ -414,6 +449,7 @@ class DemoEngine:
         if type(cascade_k) is not int or cascade_k<1:
             raise ValueError('Top K trước DTW phải là số nguyên dương')
         neural=mode in NEURAL_MODES
+        two_model_cnn=mode=='two_model_cnn'
         diverse=mode in DIVERSE_MODES
         started=time.perf_counter()
         if neural:
@@ -424,8 +460,13 @@ class DemoEngine:
             query,qstarts=neural_query[2].numpy(),neural_query[3].tolist()
         else:
             query,qstarts=self.extract(y)
+        cross_reranker=None
+        cross_query=None
+        if two_model_cnn:
+            cross_reranker=self._get_cross_model_reranker()
+            cross_query=cross_reranker.encode(y,3.)
         query_melody=None
-        if mode!='embedding' and not neural:
+        if mode!='embedding' and not neural and not two_model_cnn:
             query_hash=hashlib.sha256(np.asarray(y,dtype=np.float32).tobytes()).hexdigest()
             query_melody=self.melody_cache.get(query_hash,lambda:y,query=True)
         encoded=time.perf_counter();results=[]
@@ -442,8 +483,8 @@ class DemoEngine:
                             'embedding_score':local,'alignment':None,'vocal_available':'vocal_embeddings' in song}
             embedding_scores[song['song_id']]=local
             results.append(item)
-        # Retrieve with the unchanged v3 scorer before any reference DTW work.
-        if (mode=='cascade' or neural):
+        # Retrieve with the unchanged v3 scorer before any reference DTW/CNN work.
+        if (mode=='cascade' or neural or two_model_cnn):
             results.sort(key=lambda row:(-row['embedding_score'],row['song_id']))
             results=results[:cascade_k]
             for rank,item in enumerate(results,1):item['first_stage_rank']=rank
@@ -452,7 +493,7 @@ class DemoEngine:
         cnn_reference_seconds=cnn_score_seconds=0.
         for item in results:
             song=songs_by_id[item['song_id']]
-            if mode!='embedding' and not neural:
+            if mode!='embedding' and not neural and not two_model_cnn:
                 melody_candidates_scored+=1
                 if 'melody' not in song:
                     song['melody']=self.melody_cache.get(song['sha256'],lambda:self.load_wave(song['path'])[0])
@@ -485,7 +526,18 @@ class DemoEngine:
                 cnn_score_seconds+=time.perf_counter()-score_started
                 item.update(neural_score=score,match_start=start,
                             match_end=min(song['duration'],start+10.),query_match_start=query_start)
-            if mode!='cascade' and not neural and 'vocal_embeddings' in song:
+            if two_model_cnn:
+                cnn_cache_misses+=not cross_reranker.cache_path(song).is_file()
+                reference_started=time.perf_counter()
+                reference=cross_reranker.reference(song)
+                score_started=time.perf_counter()
+                score,start,query_start=cross_reranker.score(
+                    cross_query,reference,overlap_penalty=cross_reranker.overlap_penalty)
+                cnn_reference_seconds+=score_started-reference_started
+                cnn_score_seconds+=time.perf_counter()-score_started
+                item.update(neural_score=score,match_start=start,
+                            match_end=min(song['duration'],start+10.),query_match_start=query_start)
+            if mode!='cascade' and not neural and not two_model_cnn and 'vocal_embeddings' in song:
                 vsim=np.clip(query@song['vocal_embeddings'].T,-1.,1.)
                 item['vocal_embedding_score']=local_similarity_score(vsim,self.local_reduction,self.bpwr_pairs)
                 if self.is_v6:item['vocal_embedding_score']=self.local_weight*item['vocal_embedding_score']+(1.-self.local_weight)*float(vsim.max())
@@ -509,7 +561,7 @@ class DemoEngine:
             sid=item['song_id']
             if mode in FUSION_MODES:
                 score=fusion[sid]
-            elif neural:
+            elif neural or two_model_cnn:
                 score=item['neural_score']
             elif mode=='embedding' or rerank_fallback:
                 score=item['embedding_score']
@@ -524,16 +576,16 @@ class DemoEngine:
         results.sort(key=lambda row:(-row['rank_score'],row['song_id']))
         return {'results':results if top_k is None else results[:top_k],'library_size':len(songs_snapshot),'corpus_source':self.corpus_source,'query_seconds':round(duration,3),
                 'search_mode':mode,'active_branches':list(branches) if mode=='hybrid' else
-                    ['embedding']+(['melody'] if melody_scores else []) if mode=='cascade' else ['embedding',mode] if neural else [mode],
+                    ['embedding']+(['melody'] if melody_scores else []) if mode=='cascade' else ['embedding','cnn_stage5'] if two_model_cnn else ['embedding',mode] if neural else [mode],
                 'candidates_scored':len(results),
                 'embedding_candidates_scored':len(embedding_scores),
                 'melody_candidates_scored':melody_candidates_scored,
-                'neural_candidates_scored':len(results) if neural else 0,
+                'neural_candidates_scored':len(results) if (neural or two_model_cnn) else 0,
                 'cnn_cache_misses':cnn_cache_misses,
                 'cnn_reference_seconds':round(cnn_reference_seconds,3),
                 'cnn_score_seconds':round(cnn_score_seconds,3),
-                'shortlist_size':len(results) if (mode=='cascade' or neural) else None,
-                'cascade_k':cascade_k if (mode=='cascade' or neural) else None,
+                'shortlist_size':len(results) if (mode=='cascade' or neural or two_model_cnn) else None,
+                'cascade_k':cascade_k if (mode=='cascade' or neural or two_model_cnn) else None,
                 'rerank_fallback':rerank_fallback,
                 'local_reduction':self.local_reduction,
                 'embedding_scorer':self.embedding_scorer or self.local_reduction,

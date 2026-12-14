@@ -12,6 +12,7 @@ import { upload as uploadWithProgress } from './api';
 
 const ALL_SEARCH_MODES = [
   { value: 'cascade', label: '2 Phase: Model AI Top K → Giai điệu DTW (Khuyên dùng)' },
+  { value: 'two_model_cnn', label: '2 Model: Phase 1 (Top K) → Phase 2 CNN Stage 5' },
   { value: 'embedding', label: '1 Phase: Đối chiếu trực tiếp Model AI (Nhanh nhất)' },
   { value: 'hybrid', label: 'Kết hợp song song: Model AI + DTW + Vocal (RRF)' },
   { value: 'neural_stage5', label: '2 Phase: Model v6.2 Top K → CNN Stage 5' },
@@ -20,6 +21,7 @@ const ALL_SEARCH_MODES = [
 
 const MODE_HINTS = {
   cascade: 'Phase 1 dùng Model AI lọc Top K ứng viên, Phase 2 dùng DTW căn chỉnh giai điệu để chọn đoạn khớp chính xác.',
+  two_model_cnn: 'Phase 1 dùng Model đang chọn (vd QBH v8) lọc Top K ứng viên, Phase 2 dùng Model thứ 2 (QBH v6.2 + CNN Stage 5) chấm lại bản đồ tương đồng để chọn bài chính xác nhất.',
   embedding: 'Tìm 1 phase trực tiếp bằng cosine embedding của Model AI — tốc độ nhanh nhất.',
   hybrid: 'Chạy song song Model AI và Giai điệu DTW rồi gộp thứ hạng RRF trên toàn thư viện.',
   neural_stage5: 'Phase 1 lọc Top K bằng QBH v6.2, Phase 2 chấm chi tiết 2 tầng đặc trưng bằng CNN Stage 5.',
@@ -152,7 +154,8 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   );
 
   const supportedSet = useMemo(() => {
-    const base = new Set(currentModelObj?.supported_modes || ['cascade', 'embedding', 'hybrid']);
+    const base = new Set(currentModelObj?.supported_modes || ['cascade', 'two_model_cnn', 'embedding', 'hybrid']);
+    base.add('two_model_cnn');
     return base;
   }, [currentModelObj]);
 
