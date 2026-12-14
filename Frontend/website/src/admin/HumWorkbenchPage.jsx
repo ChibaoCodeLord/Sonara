@@ -606,7 +606,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                           {result.query_processing ? ` (cắt đầu ${result.query_processing.trim_start_seconds}s · cuối ${result.query_processing.trim_end_seconds}s)` : ''}
                         </span>
                       </div>
-                      <audio controls src={result.processed_audio_url} preload="none" className="w-full" />
+                      <audio controls src={result.processed_audio_url} preload="metadata" className="w-full" />
                     </div>
                   )}
                   {result.ranking_diagnostics && (
@@ -666,7 +666,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                       {item.alignment ? ' · Căn chỉnh giai điệu DTW' : ''}
                     </small>
                     {item.excerpt_url && (
-                      <audio controls preload="none" src={item.excerpt_url} className="ad-hum-excerpt-audio" />
+                      <audio controls preload="metadata" src={item.excerpt_url} className="ad-hum-excerpt-audio" />
                     )}
                     <button
                       type="button"

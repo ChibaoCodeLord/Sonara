@@ -22,6 +22,18 @@ router.post('/session',session.adminClient,rateLimit({limit:5,failedOnly:true}),
 router.post('/session/refresh',session.adminClient,rateLimit({limit:60}),asyncHandler(async(req,res)=>res.json({data:await session.refreshAdmin(req,res)})));
 router.post('/session/logout',session.adminClient,asyncHandler(async(req,res)=>res.json({data:await session.logoutAdmin(req,res)})));
 router.get('/media/:token',rateLimit({limit:300}),asyncHandler(streamPreview));
+router.get('/hum/proxy-audio',asyncHandler((req,res)=>{
+  if(!adminHum.verifyHumAudioSignature(req.query.path,req.query.exp,req.query.sig)){
+    return res.status(401).json({success:false,message:'Liên kết audio đã hết hạn hoặc không hợp lệ.'});
+  }
+  return adminHum.proxyQbhAudio(req.query.path,req,res);
+}));
+router.get('/hum/demo-audio/:filename',asyncHandler(async(req,res)=>{
+  if(!adminHum.verifyHumAudioSignature(`demo:${req.params.filename}`,req.query.exp,req.query.sig)){
+    return res.status(401).json({success:false,message:'Liên kết audio demo đã hết hạn hoặc không hợp lệ.'});
+  }
+  return streamAudioFile(await adminHum.resolveDemoAudioFile(req.params.filename),req.headers.range,res);
+}));
 router.use(protect,restrictTo('admin'));
 router.get('/overview',respond(r=>read.overview(r.query)));
 router.get('/songs',respond(r=>read.songs(r.query)));
@@ -79,8 +91,6 @@ router.post('/hum/reindex',respond(()=>adminHum.qbhFetch('/api/reindex',{method:
 router.post('/hum/test-search',receiveHumUpload,respond(r=>adminHum.adminTestSearch(r.user,r.file,r.body)));
 router.post('/hum/self-test',respond(r=>adminHum.adminSelfTest(r.body)));
 router.post('/hum/feedback',respond(r=>adminHum.adminSaveFeedback(r.user,r.body)));
-router.get('/hum/proxy-audio',asyncHandler((req,res)=>adminHum.proxyQbhAudio(req.query.path,res)));
-router.get('/hum/demo-audio/:filename',asyncHandler(async(req,res)=>streamAudioFile(await adminHum.resolveDemoAudioFile(req.params.filename),req.headers.range,res)));
 router.get('/business',respond(()=>platform.businessOverview()));
 router.patch('/plans/:code',restrictAdminTier('super_admin'),respond(r=>platform.savePlan(r.user,r.params.code,r.body)));
 router.post('/transactions/:id/refund',restrictAdminTier('super_admin'),respond(r=>platform.refundTransaction(r.user,r.params.id,r.body)));

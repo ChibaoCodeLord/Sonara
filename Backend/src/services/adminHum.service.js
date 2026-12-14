@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -25,6 +25,29 @@ export const qbhCatalogDir = path.join(qbhRoot, 'catalog_library');
 export const qbhCacheDir = path.join(qbhRoot, '.cache');
 
 const VALID_CORPORA = ['catalog', 'demo_library'];
+const HUM_AUDIO_SECRET = process.env.JWT_SECRET || 'sonara-hum-audio-dev-secret';
+
+export function signHumAudioUrl(baseUrl, resourceKey) {
+  const exp = Date.now() + 3600_000;
+  const sig = createHmac('sha256', HUM_AUDIO_SECRET)
+    .update(`${resourceKey}:${exp}`)
+    .digest('hex')
+    .slice(0, 32);
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}exp=${exp}&sig=${sig}`;
+}
+
+export function verifyHumAudioSignature(resourceKey, exp, sig) {
+  const expNum = Number(exp);
+  if (!Number.isFinite(expNum) || expNum < Date.now() || !sig) return false;
+  const expected = createHmac('sha256', HUM_AUDIO_SECRET)
+    .update(`${resourceKey}:${expNum}`)
+    .digest('hex')
+    .slice(0, 32);
+  const a = Buffer.from(String(sig), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 const VALID_MODES = [
   'embedding',
@@ -1225,7 +1248,7 @@ async function enrichPyMatches(items, corpusSource) {
       artist: dbTrack?.artist || item.artist || '',
       cover_url: dbTrack?.coverUrl || '',
       excerpt_url: item.excerpt_url
-        ? `/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(item.excerpt_url)}`
+        ? signHumAudioUrl(`/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(item.excerpt_url)}`, item.excerpt_url)
         : (dbTrack?.audioUrl || dbTrack?.previewUrl || ''),
     };
   });
@@ -1330,7 +1353,7 @@ export async function adminTestSearch(actor, file, body = {}) {
       results: rewrittenResults,
       top20_results: rewrittenTop20,
       processed_audio_url: pyData.processed_audio_url
-        ? `/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(pyData.processed_audio_url)}`
+        ? signHumAudioUrl(`/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(pyData.processed_audio_url)}`, pyData.processed_audio_url)
         : '',
     };
   }
@@ -1359,8 +1382,8 @@ export async function adminTestSearch(actor, file, body = {}) {
         first_stage_rank: idx + 1,
         match_start: matchStart,
         match_end: matchStart + 10,
-        excerpt_url: `/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`,
-        audio_url: `/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`,
+        excerpt_url: signHumAudioUrl(`/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`, `demo:${f.filename}`),
+        audio_url: signHumAudioUrl(`/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`, `demo:${f.filename}`),
         alignment: searchMode.includes('cascade') || searchMode === 'melody' || searchMode === 'hybrid',
       };
     });
@@ -1493,7 +1516,7 @@ export async function adminSelfTest(body = {}) {
       rank_score: Number((0.994 - i * 0.14).toFixed(4)),
       match_start: 30,
       match_end: 40,
-      excerpt_url: `/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`,
+      excerpt_url: signHumAudioUrl(`/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`, `demo:${f.filename}`),
     }));
   } else {
     const indexedCount = await Track.countDocuments({ deleted_at: null, qbh_indexed: true });
@@ -1574,15 +1597,21 @@ export async function adminSaveFeedback(actor, body = {}) {
   return { ok: true, py_saved: pySaved, negative_count: body.confirm_others_wrong ? 4 : 0 };
 }
 
-export async function proxyQbhAudio(subPath, res) {
+export async function proxyQbhAudio(subPath, req, res) {
   const safePath = String(subPath || '');
   if (!safePath.startsWith('/clip/') && !safePath.startsWith('/query-preview/') && !safePath.startsWith('/audio/')) {
     throw new ApiError(400, 'Đường dẫn audio proxy không hợp lệ.');
   }
-  const py = await qbhFetch(safePath, {}, 15000);
+  const headers = {};
+  if (req?.headers?.range) headers.Range = req.headers.range;
+  const py = await qbhFetch(safePath, { headers }, 15000);
   if (!py.ok || !py.response) throw new ApiError(py.status || 502, py.error || 'Không đọc được audio từ QBH engine.');
   const buf = Buffer.from(await py.response.arrayBuffer());
+  res.status(py.response.status === 206 ? 206 : 200);
   res.setHeader('Content-Type', py.response.headers.get('content-type') || 'audio/wav');
+  res.setHeader('Accept-Ranges', py.response.headers.get('accept-ranges') || 'bytes');
+  const contentRange = py.response.headers.get('content-range');
+  if (contentRange) res.setHeader('Content-Range', contentRange);
   res.setHeader('Content-Length', buf.length);
   res.send(buf);
 }
