@@ -1321,7 +1321,13 @@ export async function adminTestSearch(actor, file, body = {}) {
     ? body.corpus_source
     : (config.active_corpus || 'demo_library');
   const searchMode = VALID_MODES.includes(body.search_mode) ? body.search_mode : (config.default_search_mode || 'v8_sota');
-  const cascadeK = Math.max(1, Math.min(500, Number(body.cascade_k) || config.default_cascade_k || 200));
+  const rawCascadeK = body.cascade_k !== undefined && body.cascade_k !== null && String(body.cascade_k).trim() !== ''
+    ? String(body.cascade_k).trim()
+    : '';
+  const parsedK = rawCascadeK && rawCascadeK.toLowerCase() !== 'auto' ? Number(rawCascadeK) : NaN;
+  const cascadeK = Number.isFinite(parsedK) && parsedK > 0
+    ? Math.max(1, Math.min(500, Math.round(parsedK)))
+    : (rawCascadeK === '0' || rawCascadeK.toLowerCase() === 'auto' ? 0 : (Number(config.default_cascade_k) > 0 ? Math.max(1, Math.min(500, Number(config.default_cascade_k))) : 0));
   const modelCode = String(body.model_code || config.active_model_code || '').trim();
   const queryOptions = typeof body.query_options === 'string'
     ? (() => { try { return JSON.parse(body.query_options); } catch { return {}; } })()
@@ -1336,7 +1342,7 @@ export async function adminTestSearch(actor, file, body = {}) {
     headers: {
       'Content-Type': file.mimetype || 'application/octet-stream',
       'X-Search-Mode': searchMode,
-      'X-Cascade-K': String(cascadeK),
+      'X-Cascade-K': cascadeK > 0 ? String(cascadeK) : 'auto',
       'X-Query-Options': JSON.stringify({
         trim_silence: Boolean(queryOptions.trim_silence),
         bandpass: Boolean(queryOptions.bandpass),

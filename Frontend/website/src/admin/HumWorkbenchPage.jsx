@@ -105,6 +105,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   const [feedbackSplit, setFeedbackSplit] = useState('train');
   const [feedbackNote, setFeedbackNote] = useState('');
   const [feedbackSavedMsg, setFeedbackSavedMsg] = useState('');
+  const [labCascadeK, setLabCascadeK] = useState(0);
 
   const recRef = useRef(null);
   const feedbackPanelRef = useRef(null);
@@ -269,7 +270,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
     }
   };
 
-  const runSearch = async (cascadeK = activeConfig?.default_cascade_k || 200) => {
+  const runSearch = async (cascadeK = labCascadeK) => {
     if (!queryBlob || busy || recording) return;
     setBusy(true);
     setStatusError(false);
@@ -281,7 +282,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
       form.append('model_code', selectedModelCode || activeConfig?.active_model_code || '');
       form.append('corpus_source', corpusSource);
       form.append('search_mode', searchMode);
-      form.append('cascade_k', String(cascadeK));
+      form.append('cascade_k', cascadeK > 0 ? String(cascadeK) : 'auto');
       form.append('query_options', JSON.stringify({
         trim_silence: trimSilence,
         bandpass,
@@ -494,6 +495,16 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                     {mode.label}
                   </option>
                 ))}
+              </select>
+            </Field>
+            <Field label="Shortlist K (Chặng 1 → Chặng 2)" hint="Để Tự động hệ thống sẽ chọn K tối ưu theo số bài trong kho.">
+              <select value={labCascadeK} onChange={e => setLabCascadeK(Number(e.target.value))} disabled={busy || recording}>
+                <option value={0}>Tự động (Tối ưu theo kho · Khuyến nghị)</option>
+                <option value={50}>Top 50 (Siêu nhanh)</option>
+                <option value={80}>Top 80 (Tối ưu kho nhỏ)</option>
+                <option value={100}>Top 100 (Nhanh · Cân bằng)</option>
+                <option value={150}>Top 150 (Mở rộng)</option>
+                <option value={200}>Top 200 (Tối đa độ phủ V8)</option>
               </select>
             </Field>
           </div>
@@ -1443,10 +1454,13 @@ function HumModelsManager({ modelsData, onReload }) {
             </Field>
             <Field label="Cascade Top K">
               <select value={systemCascadeK} onChange={e => setSystemCascadeK(Number(e.target.value))} disabled={savingSystem}>
+                <option value={0}>Tự động (Tối ưu theo kho · Khuyến nghị)</option>
                 <option value={20}>Top 20 (Cho chế độ DTW/CNN cũ)</option>
                 <option value={40}>Top 40 (Mở rộng độ phủ)</option>
-                <option value={150}>Top 150 (Cân bằng tốc độ/độ phủ)</option>
-                <option value={200}>Top 200 (Chuẩn V8 SOTA · Khuyến nghị)</option>
+                <option value={50}>Top 50 (Siêu nhanh V8)</option>
+                <option value={100}>Top 100 (Nhanh · Cân bằng V8)</option>
+                <option value={150}>Top 150 (Mở rộng V8)</option>
+                <option value={200}>Top 200 (Chuẩn V8 SOTA)</option>
               </select>
             </Field>
             <Field label="Kho bài hát mặc định">

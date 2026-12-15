@@ -2034,6 +2034,12 @@ class PyCqt:
         if not max_freq:
             max_freq = sample_rate // 2
         self._kernel = self._compute_cqt_kernel(sample_rate, octave_resolution, min_freq, max_freq)
+        self._cuda_kernel = None
+        if torch.cuda.is_available():
+            try:
+                self._cuda_kernel = torch.from_numpy(self._kernel.toarray()).to(dtype=torch.complex64, device='cuda')
+            except Exception:
+                self._cuda_kernel = None
 
     @staticmethod
     def _compute_cqt_kernel(sampling_frequency: int, octave_resolution: int, minimum_frequency: float, maximum_frequency: float):
@@ -2059,14 +2065,25 @@ class PyCqt:
         return cqt_kernel
 
     @staticmethod
-    def _compute_cqt_spec(audio_signal: np.ndarray, sampling_frequency: int, time_resolution: int, cqt_kernel):
+    def _compute_cqt_spec(audio_signal: np.ndarray, sampling_frequency: int, time_resolution: int, cqt_kernel, cuda_kernel=None):
         step_length = round(sampling_frequency / time_resolution)
         number_times = int(np.floor(len(audio_signal) / step_length))
         number_frequencies, fft_length = np.shape(cqt_kernel)
+        if number_times <= 0:
+            return np.zeros((number_frequencies, 0), dtype=np.float32)
 
         pad_left = int(np.ceil((fft_length - step_length) / 2.0))
         pad_right = int(np.floor((fft_length - step_length) / 2.0))
         audio_signal = np.pad(audio_signal, (pad_left, pad_right), "constant", constant_values=(0, 0))
+
+        if cuda_kernel is not None:
+            frames = np.ascontiguousarray(
+                np.lib.stride_tricks.sliding_window_view(audio_signal, fft_length)[::step_length][:number_times],
+                dtype=np.float32,
+            )
+            with torch.inference_mode():
+                ft = torch.from_numpy(frames).to(device=cuda_kernel.device, non_blocking=True)
+                return torch.matmul(cuda_kernel, torch.fft.fft(ft, dim=-1).T).abs().cpu().numpy()
 
         cqt_spectrogram = np.zeros((number_frequencies, number_times), dtype=np.float32)
         idx = 0
@@ -2077,7 +2094,7 @@ class PyCqt:
 
     def compute_cqt(self, signal_float: np.ndarray, feat_dim_first: bool = False) -> np.ndarray:
         time_resolution = int(round(1.0 / self._hop_size))
-        cqt_spectrogram = self._compute_cqt_spec(signal_float, self._sample_rate, time_resolution, self._kernel)
+        cqt_spectrogram = self._compute_cqt_spec(signal_float, self._sample_rate, time_resolution, self._kernel, self._cuda_kernel)
         magnitude = cqt_spectrogram.astype(np.float64) + 1e-9
         ref_value = float(np.max(magnitude))
         cqt_spectrogram = 20.0 * np.log10(magnitude) - 20.0 * np.log10(ref_value)

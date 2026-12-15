@@ -49,6 +49,7 @@ def main():
         print('CNN cache đã sẵn sàng.',flush=True)
         return
     lock=threading.Lock()
+    _model_hash_cache={}
     def available_models():
         seen_hashes=set()
         out={}
@@ -62,7 +63,12 @@ def main():
             paths.append(engine.checkpoint)
         from engine import file_hash
         for p in paths:
-            h=file_hash(p)
+            st=p.stat()
+            ck=(str(p),st.st_size,st.st_mtime_ns)
+            h=_model_hash_cache.get(ck)
+            if h is None:
+                h=file_hash(p)
+                _model_hash_cache[ck]=h
             if h in seen_hashes:
                 continue
             seen_hashes.add(h)
@@ -168,9 +174,9 @@ def main():
                     if path=='/api/search':
                         try:options=json.loads(self.headers.get('X-Query-Options','null'))
                         except json.JSONDecodeError as error:raise ValueError('X-Query-Options phải là JSON') from error
-                        raw_k=self.headers.get('X-Cascade-K')
+                        raw_k=(self.headers.get('X-Cascade-K') or '').strip()
                         cascade_k=None
-                        if raw_k is not None:
+                        if raw_k and raw_k.lower() not in {'auto','0'}:
                             if not raw_k.isascii() or not raw_k.isdecimal():
                                 raise ValueError('Top K phải là số nguyên dương')
                             cascade_k=int(raw_k)
