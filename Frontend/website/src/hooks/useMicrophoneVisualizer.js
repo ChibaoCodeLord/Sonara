@@ -1,6 +1,37 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
+function encodeWavBlob(frames, sampleRate) {
+  const totalSamples = frames.reduce((acc, frame) => acc + frame.length, 0);
+  const buffer = new ArrayBuffer(44 + totalSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + totalSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, totalSamples * 2, true);
+  let offset = 44;
+  for (const frame of frames) {
+    for (let i = 0; i < frame.length; i++) {
+      const s = Math.max(-1, Math.min(1, frame[i]));
+      view.setInt16(offset, s < 0 ? s * 32768 : s * 32767, true);
+      offset += 2;
+    }
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+export function useMicrophoneVisualizer(isRecording, barsCount = 19, retryTrigger = 0) {
   const [frequencies, setFrequencies] = useState(() => Array(barsCount).fill(14));
   const [volumeLevel, setVolumeLevel] = useState(0);
   const [isTooQuiet, setIsTooQuiet] = useState(false);
@@ -11,11 +42,27 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
   const audioContextRef = useRef(null);
   const mediaStreamRef = useRef(null);
   const mediaRecorderRef = useRef(null);
+  const workletNodeRef = useRef(null);
+  const workletFramesRef = useRef([]);
+  const sampleRateRef = useRef(16000);
   const chunksRef = useRef([]);
   const quietFramesRef = useRef(0);
 
   const stopRecordingBlob = useCallback(() => {
     return new Promise(resolve => {
+      if (workletNodeRef.current) {
+        try {
+          workletNodeRef.current.port.onmessage = null;
+          workletNodeRef.current.disconnect();
+        } catch {}
+        workletNodeRef.current = null;
+      }
+      if (workletFramesRef.current.length > 0) {
+        const frames = workletFramesRef.current;
+        workletFramesRef.current = [];
+        resolve(encodeWavBlob(frames, sampleRateRef.current || 16000));
+        return;
+      }
       const rec = mediaRecorderRef.current;
       if (!rec || rec.state === 'inactive') {
         resolve(chunksRef.current.length ? new Blob(chunksRef.current, { type: 'audio/webm' }) : null);
@@ -32,6 +79,13 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
   useEffect(() => {
     if (!isRecording) {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (workletNodeRef.current) {
+        try {
+          workletNodeRef.current.port.onmessage = null;
+          workletNodeRef.current.disconnect();
+        } catch {}
+        workletNodeRef.current = null;
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try { mediaRecorderRef.current.stop(); } catch {}
       }
@@ -51,20 +105,55 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
 
     let isMounted = true;
     chunksRef.current = [];
+    workletFramesRef.current = [];
 
     async function setupMic() {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error('Web Audio getUserMedia not supported');
         }
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
+        });
         if (!isMounted) {
           stream.getTracks().forEach(t => t.stop());
           return;
         }
         mediaStreamRef.current = stream;
 
-        if (typeof MediaRecorder !== 'undefined') {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        audioContextRef.current = audioCtx;
+        sampleRateRef.current = audioCtx.sampleRate || 16000;
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+
+        const source = audioCtx.createMediaStreamSource(stream);
+        source.connect(analyser);
+
+        let usingWorklet = false;
+        if (audioCtx.audioWorklet) {
+          try {
+            await audioCtx.audioWorklet.addModule('/recorder-worklet.js');
+            if (!isMounted) return;
+            const node = new AudioWorkletNode(audioCtx, 'sonara-recorder');
+            const mute = audioCtx.createGain();
+            mute.gain.value = 0;
+            node.port.onmessage = e => {
+              if (e.data) workletFramesRef.current.push(new Float32Array(e.data));
+            };
+            source.connect(node);
+            node.connect(mute);
+            mute.connect(audioCtx.destination);
+            workletNodeRef.current = node;
+            usingWorklet = true;
+          } catch {
+            usingWorklet = false;
+          }
+        }
+
+        if (!usingWorklet && typeof MediaRecorder !== 'undefined') {
           try {
             const recorder = new MediaRecorder(stream);
             mediaRecorderRef.current = recorder;
@@ -74,15 +163,6 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
             recorder.start(250);
           } catch {}
         }
-
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        const audioCtx = new AudioContext();
-        audioContextRef.current = audioCtx;
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 64;
-
-        const source = audioCtx.createMediaStreamSource(stream);
-        source.connect(analyser);
 
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
         setIsLiveMic(true);
@@ -136,6 +216,13 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
       isMounted = false;
       setIsLiveMic(false);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (workletNodeRef.current) {
+        try {
+          workletNodeRef.current.port.onmessage = null;
+          workletNodeRef.current.disconnect();
+        } catch {}
+        workletNodeRef.current = null;
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try { mediaRecorderRef.current.stop(); } catch {}
       }
@@ -144,7 +231,7 @@ export function useMicrophoneVisualizer(isRecording, barsCount = 19) {
         audioContextRef.current.close().catch(() => {});
       }
     };
-  }, [isRecording, barsCount]);
+  }, [isRecording, barsCount, retryTrigger]);
 
   return {
     frequencies: isRecording ? frequencies : Array(barsCount).fill(14),

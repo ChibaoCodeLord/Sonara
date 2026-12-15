@@ -22,11 +22,13 @@ export function HumModal() {
   const toggleHumModal = usePlayerStore(s => s.toggleHumModal);
   const catalog = useCatalog();
 
-  const [viewState, setViewState] = useState('intro'); // 'intro' | 'recording' | 'analyzing' | 'result' | 'no-sound' | 'no-match'
+  const [viewState, setViewState] = useState('intro'); // 'intro' | 'recording' | 'analyzing' | 'result' | 'no-sound' | 'no-match' | 'error'
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [searchMode, setSearchMode] = useState('hum'); // 'hum' | 'ambient'
   const [hintIndex, setHintIndex] = useState(0);
   const [result, setResult] = useState(null);
+  const [humError, setHumError] = useState('');
+  const [micRetryCount, setMicRetryCount] = useState(0);
   const [systemModel, setSystemModel] = useState(null);
 
   useEffect(() => {
@@ -40,6 +42,7 @@ export function HumModal() {
 
   const timerRef = useRef(null);
   const hintTimerRef = useRef(null);
+  const analyzingRef = useRef(false);
   const panelRef = useOverlayFocus(isHumModalOpen, () => toggleHumModal(false));
 
   const {
@@ -51,30 +54,43 @@ export function HumModal() {
     hasSignal,
     stopRecordingBlob,
     clearMicError,
-  } = useMicrophoneVisualizer(isHumModalOpen && viewState === 'recording', 19);
+  } = useMicrophoneVisualizer(isHumModalOpen && viewState === 'recording', 19, micRetryCount);
 
   const signalRef = useRef(false);
   useEffect(() => { signalRef.current = hasSignal; }, [hasSignal]);
 
   const runAnalysis = useCallback(async (elapsedSeconds) => {
-    setViewState('analyzing');
+    if (analyzingRef.current) return;
+    analyzingRef.current = true;
+    setHumError('');
     const blob = await stopRecordingBlob();
+    setViewState('analyzing');
 
     try {
       const form = new FormData();
-      if (blob) form.append('audio', blob, 'hum.webm');
+      if (blob) {
+        const ext = blob.type?.includes('wav') ? 'wav' : 'webm';
+        form.append('audio', blob, `hum.${ext}`);
+      }
       form.append('mode', searchMode);
       form.append('duration_ms', String(Math.max(1000, elapsedSeconds * 1000)));
       const data = await apiRequest('/hum/search', { method: 'POST', body: form });
       setResult(data);
       setViewState(data?.best_match ? 'result' : 'no-match');
-    } catch {
+    } catch (err) {
+      if (err?.isApiResponse && err?.status >= 400 && err?.status < 600) {
+        setHumError(err.message || 'Không thể phân tích giai điệu vừa thu.');
+        setViewState('error');
+        return;
+      }
       // Offline / catalog fallback when backend API isn't running
       const pool = catalog.length ? catalog : viDemoTracks;
       if (pool.length) {
         const best = pool[0];
         setResult({
           log_id: null,
+          engine_used: false,
+          fallback_reason: 'offline_frontend_demo',
           indexed_count: 1248310,
           best_match: { ...best, confidence: 92, match_offset_ms: 34000 },
           alternatives: pool.slice(1, 5).map((t, i) => ({
@@ -87,6 +103,8 @@ export function HumModal() {
       } else {
         setViewState('no-match');
       }
+    } finally {
+      analyzingRef.current = false;
     }
   }, [stopRecordingBlob, searchMode, catalog]);
 
@@ -97,6 +115,7 @@ export function HumModal() {
         elapsed += 1;
         setRecordingSeconds(elapsed);
         if (elapsed >= 15) {
+          clearInterval(timerRef.current);
           if (signalRef.current) void runAnalysis(elapsed);
           else setViewState('no-sound');
         }
@@ -115,17 +134,20 @@ export function HumModal() {
   }, [isHumModalOpen, viewState, isLiveMic, runAnalysis]);
 
   const handleStopAndAnalyze = () => {
-    if (!signalRef.current && recordingSeconds < 2) {
+    if (!signalRef.current || recordingSeconds < 3) {
       setViewState('no-sound');
       return;
     }
-    void runAnalysis(Math.max(5, recordingSeconds));
+    void runAnalysis(recordingSeconds);
   };
 
   const handleReRecord = () => {
     clearMicError();
+    analyzingRef.current = false;
+    setHumError('');
     setResult(null);
     setRecordingSeconds(0);
+    setMicRetryCount(c => c + 1);
     setViewState('recording');
   };
 
@@ -322,7 +344,24 @@ export function HumModal() {
               <AlertTriangle size={18} className="shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-semibold">Chưa nghe rõ giai điệu</p>
-                <p className="text-[13px]">Âm thanh thu được quá nhỏ hoặc chưa đủ 5 giây. Hãy giữ nhịp đều và thử lại.</p>
+                <p className="text-[13px]">Âm thanh thu được quá nhỏ hoặc chưa đủ 3 giây. Hãy giữ nhịp đều và thử lại.</p>
+              </div>
+            </div>
+            <div className="flex justify-center gap-3">
+              <button type="button" className="ui-button" onClick={handleReRecord}>Thu lại</button>
+              <Link to="/search" onClick={() => toggleHumModal(false)} className="ui-button ui-button-secondary">Tìm bằng chữ</Link>
+            </div>
+          </div>
+        )}
+
+        {/* 4b. API validation / engine busy error */}
+        {viewState === 'error' && (
+          <div role="alert" className="py-6 space-y-5 text-center">
+            <div className="ui-error text-left">
+              <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">Không thể phân tích đoạn thu</p>
+                <p className="text-[13px]">{humError || 'Đã xảy ra lỗi khi gửi yêu cầu nhận diện.'}</p>
               </div>
             </div>
             <div className="flex justify-center gap-3">

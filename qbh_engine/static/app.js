@@ -26,7 +26,8 @@ function selectQuery(blob,name,download=false){
   $('downloadRecording').download='humming.wav';message('Audio đã sẵn sàng. Nhấn “Tìm trong thư viện”.');
 }
 function updateModeHint(){
-  const hints={hybrid:'Kết hợp thứ hạng từ model và giai điệu trên toàn thư viện.',
+  const hints={v8_sota:'Chế độ chuẩn V8: FAISS Stage-1 (K=200) + Multi-Tempo Diagonal Shingle L=(8,16) với Multi-Key TTA.',
+    hybrid:'Kết hợp thứ hạng từ model và giai điệu trên toàn thư viện.',
     embedding:'Dùng Model AI để tìm các đoạn âm thanh có đặc trưng tương đồng.',
     melody:'Đối chiếu giai điệu với toàn thư viện, có căn chỉnh tông và tốc độ.',
     neural_v7_finetuned:'CNN fine-tuned trên v7: dùng epoch cuối để đối chứng, chưa phải checkpoint được validation chọn.',

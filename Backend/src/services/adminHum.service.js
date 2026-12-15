@@ -50,6 +50,7 @@ export function verifyHumAudioSignature(resourceKey, exp, sig) {
 }
 
 const VALID_MODES = [
+  'v8_sota',
   'embedding',
   'cascade',
   'two_model_cnn',
@@ -73,11 +74,11 @@ const BUILTIN_MODEL_SPECS = [
     name: 'QBH v8 · HumTrans Finetuned',
     version: '8.0-ft',
     architecture: 'Conformer QBH v8 (256D · Multi-Tempo Shingle + CSLS)',
-    description: 'Bản tinh chỉnh mới nhất trên tập HumTrans (Recall@1 70.1%, MRR 0.758). Khuyên dùng với chế độ 2 Phase DTW Cascade.',
+    description: 'Bản tinh chỉnh mới nhất trên tập HumTrans (Recall@1 70.1%, MRR 0.758). Dùng kiến trúc V8 Two-Stage (FAISS + Memmap Diagonal Shingle K=200).',
     checkpoint_file: 'qbh_final_v8_finetune_best.pth',
-    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
-    default_search_mode: 'cascade',
-    default_cascade_k: 20,
+    supported_modes: ['v8_sota', 'cascade', 'two_model_cnn', 'embedding', 'hybrid'],
+    default_search_mode: 'v8_sota',
+    default_cascade_k: 200,
     metrics: { top1_accuracy: 70.1, top5_accuracy: 82.0, validation_mrr: 0.758, avg_latency_ms: 162 },
     status: 'active',
     is_system_default: true,
@@ -90,9 +91,9 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH v8 (256D · Diag Shingle 41f)',
     description: 'Checkpoint v8 huấn luyện mới nhất theo seed 123 (Epoch 40, Recall@1 69.1%, MRR 0.750) với CSLS hubness.',
     checkpoint_file: 'qbh_final_v8_seed123_best.pth',
-    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
-    default_search_mode: 'cascade',
-    default_cascade_k: 20,
+    supported_modes: ['v8_sota', 'cascade', 'two_model_cnn', 'embedding', 'hybrid'],
+    default_search_mode: 'v8_sota',
+    default_cascade_k: 200,
     metrics: { top1_accuracy: 69.1, top5_accuracy: 81.9, validation_mrr: 0.75, avg_latency_ms: 160 },
     status: 'active',
     is_system_default: false,
@@ -105,9 +106,9 @@ const BUILTIN_MODEL_SPECS = [
     architecture: 'Conformer QBH v8 Baseline (256D · Diag Shingle)',
     description: 'Bản nền QBH v8 chuẩn trước khi fine-tune HumTrans (Epoch 39, MRR 0.741).',
     checkpoint_file: 'qbh_final_v8_base_best.pth',
-    supported_modes: ['cascade', 'two_model_cnn', 'embedding', 'hybrid'],
-    default_search_mode: 'cascade',
-    default_cascade_k: 20,
+    supported_modes: ['v8_sota', 'cascade', 'two_model_cnn', 'embedding', 'hybrid'],
+    default_search_mode: 'v8_sota',
+    default_cascade_k: 200,
     metrics: { top1_accuracy: 68.9, top5_accuracy: 79.7, validation_mrr: 0.741, avg_latency_ms: 159 },
     status: 'testing',
     is_system_default: false,
@@ -285,6 +286,7 @@ export async function ensureQbhSetup(options = {}) {
   }
 
   // 2. Seed/Update built-in models that actually exist on disk
+  let migratedV8Mode = false;
   for (const spec of BUILTIN_MODEL_SPECS) {
     const diskEntry = diskByName.get(spec.checkpoint_file);
     if (!diskEntry || !validFilenames.has(spec.checkpoint_file)) continue;
@@ -298,6 +300,12 @@ export async function ensureQbhSetup(options = {}) {
       });
       addedCount++;
     } else {
+      const upgradeV8Default = Boolean(
+        exists.is_builtin &&
+        spec.code.startsWith('qbh_final_v8_') &&
+        (!exists.supported_modes?.includes('v8_sota') || (exists.default_cascade_k || 20) < 150)
+      );
+      if (upgradeV8Default) migratedV8Mode = true;
       await QbhModel.updateOne(
         { _id: exists._id },
         {
@@ -308,6 +316,7 @@ export async function ensureQbhSetup(options = {}) {
               architecture: spec.architecture,
               description: spec.description,
               supported_modes: spec.supported_modes,
+              ...(upgradeV8Default ? { default_search_mode: spec.default_search_mode, default_cascade_k: spec.default_cascade_k } : {}),
               metrics: spec.metrics,
             } : {}),
             file_size_bytes: diskEntry.size_bytes,
@@ -363,16 +372,32 @@ export async function ensureQbhSetup(options = {}) {
     cfg = (await HumSystemConfig.create({
       _id: 'default',
       active_model_code: defaultModel?.code || BUILTIN_MODEL_SPECS[0].code,
-      default_search_mode: defaultModel?.default_search_mode || 'cascade',
-      default_cascade_k: defaultModel?.default_cascade_k || 20,
+      default_search_mode: defaultModel?.default_search_mode || 'v8_sota',
+      default_cascade_k: defaultModel?.default_cascade_k || 200,
       default_query_options: { trim_silence: false, bandpass: false, noise_reduction: 0 },
     })).toObject();
-  } else if (defaultModel && cfg.active_model_code !== defaultModel.code) {
-    cfg = await HumSystemConfig.findByIdAndUpdate(
-      'default',
-      { $set: { active_model_code: defaultModel.code } },
-      { new: true }
-    ).lean();
+  } else {
+    const configPatch = {};
+    if (defaultModel && cfg.active_model_code !== defaultModel.code) {
+      configPatch.active_model_code = defaultModel.code;
+    }
+    if (
+      migratedV8Mode &&
+      defaultModel?.code?.startsWith('qbh_final_v8_') &&
+      (!cfg.default_search_mode || cfg.default_search_mode === 'cascade')
+    ) {
+      configPatch.default_search_mode = 'v8_sota';
+    }
+    if (
+      migratedV8Mode &&
+      defaultModel?.code?.startsWith('qbh_final_v8_') &&
+      (!cfg.default_cascade_k || cfg.default_cascade_k < 150)
+    ) {
+      configPatch.default_cascade_k = 200;
+    }
+    if (Object.keys(configPatch).length) {
+      cfg = await HumSystemConfig.findByIdAndUpdate('default', { $set: configPatch }, { new: true }).lean();
+    }
   }
 
   return {
@@ -502,7 +527,7 @@ export async function createQbhModel(actor, body = {}, file = null) {
     file_size_bytes: fileSize,
     supported_modes,
     default_search_mode: defaultMode,
-    default_cascade_k: Math.max(5, Math.min(100, Number(body.default_cascade_k) || 20)),
+    default_cascade_k: Math.max(5, Math.min(500, Number(body.default_cascade_k) || 200)),
     metrics: {
       top1_accuracy: Number(body.top1_accuracy) || 88.0,
       top5_accuracy: Number(body.top5_accuracy) || 95.5,
@@ -549,7 +574,7 @@ export async function updateQbhModel(actor, id, body = {}) {
     update.default_search_mode = body.default_search_mode;
   }
   if (body.default_cascade_k !== undefined) {
-    update.default_cascade_k = Math.max(5, Math.min(100, Number(body.default_cascade_k) || 20));
+    update.default_cascade_k = Math.max(5, Math.min(500, Number(body.default_cascade_k) || 200));
   }
   if (body.status !== undefined) {
     const nextStatus = choice(body.status, 'status', ['active', 'testing', 'archived']);
@@ -608,8 +633,8 @@ export async function activateSystemModel(actor, idOrCode, body = {}) {
 
   const searchMode = VALID_MODES.includes(body.default_search_mode)
     ? body.default_search_mode
-    : model.default_search_mode || 'cascade';
-  const cascadeK = Math.max(5, Math.min(100, Number(body.default_cascade_k) || model.default_cascade_k || 20));
+    : model.default_search_mode || 'v8_sota';
+  const cascadeK = Math.max(5, Math.min(500, Number(body.default_cascade_k) || model.default_cascade_k || 200));
   const corpusSource = VALID_CORPORA.includes(body.active_corpus) ? body.active_corpus : undefined;
 
   await QbhModel.updateMany({}, { $set: { is_system_default: false } });
@@ -1295,8 +1320,8 @@ export async function adminTestSearch(actor, file, body = {}) {
   const corpusSource = VALID_CORPORA.includes(body.corpus_source)
     ? body.corpus_source
     : (config.active_corpus || 'demo_library');
-  const searchMode = VALID_MODES.includes(body.search_mode) ? body.search_mode : (config.default_search_mode || 'cascade');
-  const cascadeK = Math.max(1, Math.min(100, Number(body.cascade_k) || config.default_cascade_k || 20));
+  const searchMode = VALID_MODES.includes(body.search_mode) ? body.search_mode : (config.default_search_mode || 'v8_sota');
+  const cascadeK = Math.max(1, Math.min(500, Number(body.cascade_k) || config.default_cascade_k || 200));
   const modelCode = String(body.model_code || config.active_model_code || '').trim();
   const queryOptions = typeof body.query_options === 'string'
     ? (() => { try { return JSON.parse(body.query_options); } catch { return {}; } })()
@@ -1305,7 +1330,7 @@ export async function adminTestSearch(actor, file, body = {}) {
   await ensurePythonSyncedForTest(modelCode, corpusSource);
 
   // Forward raw audio bytes to Python QBH Engine `/api/search` (same contract as demo/run_demo.py)
-  const pyTimeoutMs = (searchMode === 'two_model_cnn' || searchMode.startsWith('neural')) ? 90000 : 30000;
+  const pyTimeoutMs = 120000;
   const pyResp = await qbhFetch('/api/search', {
     method: 'POST',
     headers: {
@@ -1321,6 +1346,10 @@ export async function adminTestSearch(actor, file, body = {}) {
     body: file.buffer,
   }, pyTimeoutMs);
 
+  if (!pyResp.ok && (pyResp.status === 400 || pyResp.status === 409)) {
+    throw new ApiError(pyResp.status, pyResp.error || 'Không thể xử lý đoạn thu âm.');
+  }
+
   if (pyResp.ok && pyResp.data?.results) {
     const pyData = pyResp.data;
     const rewrittenTop20 = await enrichPyMatches(pyData.top20_results || pyData.results || [], pyData.corpus_source || corpusSource);
@@ -1335,7 +1364,7 @@ export async function adminTestSearch(actor, file, body = {}) {
       mode: 'hum',
       duration_ms: Math.round((pyData.query_seconds || 8) * 1000),
       matched_track_id: matchedOid,
-      confidence: Math.round((rewrittenResults[0]?.rank_score || rewrittenResults[0]?.local_score || 0.85) * 100),
+      confidence: Math.round((rewrittenResults[0]?.confidence_score ?? rewrittenResults[0]?.rank_score ?? rewrittenResults[0]?.local_score ?? 0.85) * 100),
       match_offset_ms: Math.round((rewrittenResults[0]?.match_start || 0) * 1000),
       candidates: rewrittenResults.map(r => ({ id: r.song_id, title: r.title, score: r.rank_score ?? r.local_score })),
       status: rewrittenResults.length ? 'matched' : 'no_match',

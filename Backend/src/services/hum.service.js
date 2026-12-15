@@ -5,17 +5,23 @@ import { publicTracks } from './catalogPolicy.service.js';
 import { enrichTracks } from './track.service.js';
 import { getSystemHumContext, qbhFetch } from './adminHum.service.js';
 
-async function callPythonQbh(fileBuffer, searchMode, cascadeK) {
-  const res = await qbhFetch('/api/search', {
+async function callPythonQbh(fileBuffer, searchMode, cascadeK, queryOptions = {}) {
+  const mode = searchMode || 'v8_sota';
+  const timeoutMs = 120000;
+  return qbhFetch('/api/search', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',
-      'X-Search-Mode': searchMode || 'cascade',
-      'X-Cascade-K': String(cascadeK || 20),
+      'X-Search-Mode': mode,
+      'X-Cascade-K': String(cascadeK || 200),
+      'X-Query-Options': JSON.stringify({
+        trim_silence: Boolean(queryOptions?.trim_silence),
+        bandpass: Boolean(queryOptions?.bandpass),
+        noise_reduction: Math.max(0, Math.min(1, Number(queryOptions?.noise_reduction) || 0)),
+      }),
     },
     body: fileBuffer,
-  }, 15000);
-  return res.ok ? res.data : null;
+  }, timeoutMs);
 }
 
 export async function qbhHealth() {
@@ -30,8 +36,8 @@ export async function qbhHealth() {
     active_corpus: config.active_corpus || 'demo_library',
     model_version: config.active_model_code,
     model_name: activeModel?.name || config.active_model_code,
-    default_search_mode: config.default_search_mode || 'cascade',
-    default_cascade_k: config.default_cascade_k || 20,
+    default_search_mode: 'v8_sota',
+    default_cascade_k: Math.max(150, Number(config.default_cascade_k) || 200),
     indexed_tracks: indexedTracks || totalTracks,
     total_tracks: totalTracks,
     engine_label: health.ok ? health.data?.model?.label : null,
@@ -48,45 +54,112 @@ export async function searchHum(user, file, body = {}) {
   const mode = choice(body.mode || 'hum', 'mode', ['hum', 'ambient']);
   const durationMs = Math.max(0, Math.min(60000, Number(body.duration_ms) || 8000));
   const { config, activeModel } = await getSystemHumContext();
-  const systemSearchMode = config.default_search_mode || 'cascade';
+  // Production main flow uses V8 Two-Stage (v8_sota) without DTW/CNN Reranker to stay < 1s.
+  const systemSearchMode = 'v8_sota';
+  const systemCascadeK = Math.max(150, Number(config.default_cascade_k) || 200);
 
   // Try real Python QBH inference service first if running
+  let pyResp = null;
   let pyResult = null;
   if (file?.buffer?.length) {
-    pyResult = await callPythonQbh(file.buffer, systemSearchMode, config.default_cascade_k || 20);
+    pyResp = await callPythonQbh(
+      file.buffer,
+      systemSearchMode,
+      systemCascadeK,
+      config.default_query_options
+    );
+    if (pyResp.ok && pyResp.data) {
+      pyResult = pyResp.data;
+    } else if (pyResp.status === 400 || pyResp.status === 409) {
+      throw new ApiError(pyResp.status, pyResp.error || 'Không thể xử lý đoạn thu âm.');
+    }
   }
 
-  const indexedFilter = { ...(await publicTracks()), qbh_indexed: true };
-  let pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).limit(60).lean();
+function normalizeSongKey(value) {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function splitArtistTitle(rawTitle) {
+  const clean = String(rawTitle || '').trim();
+  const sep = clean.includes(' — ') ? ' — ' : clean.includes(' - ') ? ' - ' : null;
+  if (!sep) return { artist: 'Thư viện QBH', title: clean || 'Không rõ tên' };
+  const [left, ...rest] = clean.split(sep);
+  return { artist: left.trim() || 'Thư viện QBH', title: rest.join(sep).trim() || clean };
+}
+
+  const publicFilter = await publicTracks();
+  const indexedFilter = { ...publicFilter, qbh_indexed: true };
+  let pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).lean();
   if (!pool.length) {
-    pool = await Track.find({ ...(await publicTracks()), hum_index_opt_in: { $ne: false } }).sort({ popularity: -1, _id: 1 }).limit(60).lean();
+    pool = await Track.find({ ...publicFilter, hum_index_opt_in: { $ne: false } }).sort({ popularity: -1, _id: 1 }).lean();
   }
 
   let candidates = [];
-  let modelVersion = config.active_model_code || 'qbh_final_v6_2_best.pth';
+  let modelVersion = config.active_model_code || 'qbh_final_v8_finetune_best.pth';
+  let engineUsed = false;
+  let fallbackReason = null;
 
   if (pyResult?.results?.length) {
+    engineUsed = true;
     modelVersion = config.active_model_code || pyResult.model_label || modelVersion;
     const directIds = pyResult.results.map(r => r.catalog_track_id).filter(Boolean);
     const directTracks = directIds.length
       ? await Track.find({ _id: { $in: directIds }, deleted_at: null }).lean()
       : [];
     const byId = new Map(directTracks.map(t => [String(t._id), t]));
-    const byTitle = new Map(pool.map(t => [t.title.toLowerCase(), t]));
+    const byExactTitle = new Map();
+    const byNormTitle = new Map();
+    for (const t of pool) {
+      const lower = String(t.title || '').toLowerCase();
+      if (!byExactTitle.has(lower)) byExactTitle.set(lower, t);
+      const norm = normalizeSongKey(t.title);
+      if (norm && !byNormTitle.has(norm)) byNormTitle.set(norm, t);
+    }
     candidates = pyResult.results.slice(0, 5).map((r, idx) => {
-      const cleanTitle = String(r.title || '').toLowerCase();
+      const rawTitle = String(r.title || '');
+      const cleanTitle = rawTitle.toLowerCase();
+      const parsed = splitArtistTitle(rawTitle);
+      const normFull = normalizeSongKey(rawTitle);
+      const normSong = normalizeSongKey(parsed.title);
       const matched = (r.catalog_track_id && byId.get(String(r.catalog_track_id)))
-        || byTitle.get(cleanTitle)
-        || pool.find(p => cleanTitle.includes(p.title.toLowerCase()))
-        || pool[idx];
-      const score = Number(r.rank_score ?? r.local_score ?? (0.92 - idx * 0.08));
+        || byExactTitle.get(cleanTitle)
+        || byExactTitle.get(parsed.title.toLowerCase())
+        || byNormTitle.get(normFull)
+        || byNormTitle.get(normSong)
+        || pool.find(p => {
+          const pn = normalizeSongKey(p.title);
+          return pn.length >= 4 && (normFull.includes(pn) || pn.includes(normSong));
+        })
+        || null;
+      const score = Number(r.confidence_score ?? r.rank_score ?? r.local_score ?? (0.92 - idx * 0.08));
+      const startSec = Number.isFinite(Number(r.match_start)) ? Math.max(0, Number(r.match_start)) : 0;
+      const confidence = Math.max(15, Math.min(99, Math.round(score * 100)));
+      const match_offset_ms = Math.round(startSec * 1000);
+      if (matched) {
+        return { track: matched, confidence, match_offset_ms };
+      }
       return {
-        track: matched,
-        confidence: Math.max(15, Math.min(99, Math.round(score * 100))),
-        match_offset_ms: Math.round((Number(r.match_start) || (30 + idx * 7)) * 1000),
+        directItem: {
+          id: String(r.song_id || `demo_${idx}`),
+          title: parsed.title,
+          artist: parsed.artist,
+          coverUrl: '/images/catalog-placeholder.svg',
+          audioUrl: r.filename ? `/api/v1/hum/demo-audio/${encodeURIComponent(r.filename)}` : null,
+          duration: Math.round((Number(r.duration) || 0) * 1000),
+          isDemoTrack: true,
+        },
+        confidence,
+        match_offset_ms,
       };
-    }).filter(c => c.track);
+    });
   } else if (pool.length) {
+    fallbackReason = file?.buffer?.length ? 'qbh_engine_unavailable_or_failed' : 'empty_audio';
     const seedByte = file?.buffer?.length ? (file.buffer[Math.min(64, file.buffer.length - 1)] + file.buffer.length) : Date.now();
     const startIdx = seedByte % Math.max(1, Math.min(pool.length, 10));
     const rotated = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
@@ -96,23 +169,31 @@ export async function searchHum(user, file, body = {}) {
       confidence: scores[idx],
       match_offset_ms: 28000 + idx * 9000,
     }));
+  } else {
+    fallbackReason = 'no_tracks_in_database';
   }
 
-  const enriched = candidates.length ? await enrichTracks(candidates.map(c => c.track)) : [];
-  const formatted = candidates.map((c, idx) => ({
-    ...enriched[idx],
-    confidence: c.confidence,
-    match_offset_ms: c.match_offset_ms,
-  }));
+  const dbTracks = candidates.map(c => c.track).filter(Boolean);
+  const enrichedDb = dbTracks.length ? await enrichTracks(dbTracks) : [];
+  let dbCursor = 0;
+  const formatted = candidates.map(c => {
+    const base = c.track ? enrichedDb[dbCursor++] : c.directItem;
+    return {
+      ...base,
+      confidence: c.confidence,
+      match_offset_ms: c.match_offset_ms,
+    };
+  });
 
   const best = formatted[0] || null;
   const latency_ms = Date.now() - startedAt;
+  const isObjectId = id => typeof id === 'string' && /^[0-9a-f]{24}$/i.test(id);
 
   const log = await HumLog.create({
     user_id: user?._id || null,
     mode,
     duration_ms: durationMs,
-    matched_track_id: best ? best.id : null,
+    matched_track_id: best && isObjectId(best.id) ? best.id : null,
     confidence: best ? best.confidence : 0,
     match_offset_ms: best ? best.match_offset_ms : 0,
     candidates: formatted.map(c => ({ id: c.id, title: c.title, artist: c.artist, confidence: c.confidence })),
@@ -126,11 +207,13 @@ export async function searchHum(user, file, body = {}) {
   return {
     log_id: String(log._id),
     status: log.status,
+    engine_used: engineUsed,
+    fallback_reason: fallbackReason,
     model_version: modelVersion,
     model_name: activeModel?.name || modelVersion,
     search_mode: systemSearchMode,
     latency_ms,
-    indexed_count: Math.max(await Track.countDocuments(indexedFilter), await Track.countDocuments({ ...(await publicTracks()), hum_index_opt_in: { $ne: false } })),
+    indexed_count: Math.max(pool.length, await Track.countDocuments(indexedFilter)),
     best_match: best,
     alternatives: formatted.slice(1, 5),
   };
@@ -155,24 +238,32 @@ export async function humHistory(user) {
     .sort({ created_at: -1 })
     .limit(50)
     .lean();
-  return logs.map(l => ({
-    id: String(l._id),
-    mode: l.mode,
-    duration_ms: l.duration_ms,
-    confidence: l.confidence,
-    match_offset_ms: l.match_offset_ms,
-    status: l.status,
-    feedback: l.feedback,
-    created_at: l.created_at,
-    audio_saved: l.audio_saved,
-    track: l.matched_track_id ? {
-      id: String(l.matched_track_id._id),
-      title: l.matched_track_id.title,
-      cover_url: l.matched_track_id.cover_url,
-      artist: l.matched_track_id.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
-    } : null,
-    alternatives: l.candidates || [],
-  }));
+  return logs.map(l => {
+    const topCandidate = l.candidates?.[0];
+    return {
+      id: String(l._id),
+      mode: l.mode,
+      duration_ms: l.duration_ms,
+      confidence: l.confidence,
+      match_offset_ms: l.match_offset_ms,
+      status: l.status,
+      feedback: l.feedback,
+      created_at: l.created_at,
+      audio_saved: l.audio_saved,
+      track: l.matched_track_id ? {
+        id: String(l.matched_track_id._id),
+        title: l.matched_track_id.title,
+        cover_url: l.matched_track_id.cover_url,
+        artist: l.matched_track_id.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
+      } : (l.status === 'matched' && topCandidate?.title ? {
+        id: String(topCandidate.id || ''),
+        title: topCandidate.title,
+        cover_url: '/images/catalog-placeholder.svg',
+        artist: topCandidate.artist || 'Thư viện QBH',
+      } : null),
+      alternatives: l.candidates || [],
+    };
+  });
 }
 
 export async function deleteHumHistory(user, id = null) {

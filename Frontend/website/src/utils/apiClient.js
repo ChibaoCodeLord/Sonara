@@ -70,6 +70,7 @@ export async function apiRequest(path, options = {}, retry = true) {
   if (!response.ok) {
     const err = new Error(json?.message || json?.error || 'Không hoàn thành được yêu cầu.');
     err.status = response.status;
+    err.isApiResponse = Boolean(json && (json.message || json.error));
     throw err;
   }
   return json?.data !== undefined ? json.data : json;

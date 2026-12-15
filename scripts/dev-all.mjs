@@ -21,7 +21,12 @@ function resolvePythonBin() {
     path.join(qbhDir, '.venv', 'bin', 'python'),
   ];
   for (const p of venvCandidates) {
-    if (fs.existsSync(p)) return p;
+    if (fs.existsSync(p)) {
+      try {
+        execSync(`"${p}" --version`, { stdio: 'ignore' });
+        return p;
+      } catch {}
+    }
   }
   return isWin ? 'python' : 'python3';
 }
@@ -56,7 +61,7 @@ const services = [
       '--port',
       '7860',
       '--search-mode',
-      'cascade',
+      'v8_sota',
       '--checkpoint',
       'checkpoints/qbh_final_v8_finetune_best.pth',
       '--corpus',

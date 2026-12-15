@@ -616,6 +616,38 @@ class LinearNoSubsampling(BaseSubsampling):
     x, pos_emb = self.pos_enc(x, offset)
     return x, pos_emb, x_mask
 
+class Conv2dSubsampling2(BaseSubsampling):
+  """Convolutional 2D subsampling (to 1/2 time length, 1/4 freq length)."""
+
+  def __init__(self, idim: int, odim: int, dropout_rate: float,
+               pos_enc_class: torch.nn.Module):
+    """Construct a Conv2dSubsampling2 object."""
+    super().__init__()
+    self.conv = torch.nn.Sequential(
+      torch.nn.Conv2d(1, odim, 3, 2),
+      torch.nn.ReLU(),
+      torch.nn.Conv2d(odim, odim, 3, stride=(1, 2), padding=(1, 0)),
+      torch.nn.ReLU(),
+    )
+    self.out = torch.nn.Sequential(
+      torch.nn.Linear(odim * (((idim - 1) // 2 - 1) // 2), odim))
+    self.pos_enc = pos_enc_class
+    self.subsampling_rate = 2
+    self.right_context = 4
+
+  def forward(
+      self,
+      x: torch.Tensor,
+      x_mask: torch.Tensor,
+      offset: Union[int, torch.Tensor] = 0
+  ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    x = x.unsqueeze(1)  # (b, c=1, t, f)
+    x = self.conv(x)
+    b, c, t, f = x.size()
+    x = self.out(x.transpose(1, 2).contiguous().view(b, t, c * f))
+    x, pos_emb = self.pos_enc(x, offset)
+    return x, pos_emb, x_mask[:, :, :-2:2]
+
 class Conv2dSubsampling4(BaseSubsampling):
   """Convolutional 2D subsampling (to 1/4 length).
 
@@ -1399,6 +1431,8 @@ class ConformerEncoder(torch.nn.Module):
       subsampling_class = LinearNoSubsampling
     elif input_layer == "conv2d":
       subsampling_class = Conv2dSubsampling4
+    elif input_layer == "conv2d2":
+      subsampling_class = Conv2dSubsampling2
     elif input_layer == "conv2d8":
       subsampling_class = Conv2dSubsampling8
     else:
@@ -1835,7 +1869,8 @@ class Model(BasicModel):
       input_size=hp["input_dim"],
       output_size=hp["encoder"]["output_dims"],
       linear_units=hp["encoder"]["attention_dim"],
-      num_blocks=hp["encoder"]["num_blocks"])
+      num_blocks=hp["encoder"]["num_blocks"],
+      input_layer=hp["encoder"].get("input_layer", "conv2d"))
 
     if hp["encoder"]["output_dims"] != hp["embed_dim"]:
       self._embed_lo = torch.nn.Linear(hp["encoder"]["output_dims"],

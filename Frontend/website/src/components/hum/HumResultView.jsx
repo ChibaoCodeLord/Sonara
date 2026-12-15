@@ -28,7 +28,7 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
         artist: best.artist,
         coverUrl: best.coverUrl,
         confidence: best.confidence || 92,
-        matchOffsetMs: best.match_offset_ms || 32000,
+        matchOffsetMs: best.match_offset_ms ?? 0,
         at: Date.now(),
       });
     }
@@ -64,7 +64,7 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
       return;
     }
     playSong(track);
-    const offsetSec = Math.max(0, Math.round((track.match_offset_ms || 32000) / 1000));
+    const offsetSec = Math.max(0, Math.round((track.match_offset_ms ?? 0) / 1000));
     if (offsetSec > 0) {
       setTimeout(() => seekTo(offsetSec), 250);
     }
@@ -89,6 +89,11 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
 
   return (
     <div className="space-y-5 py-2">
+      {result?.engine_used === false && (
+        <div className="px-3 py-2 rounded-[8px] border border-amber-500/40 bg-amber-500/10 text-[12px] text-amber-200">
+          Đang hiển thị gợi ý dự phòng (AI QBH Engine chưa sẵn sàng{result?.fallback_reason ? `: ${result.fallback_reason}` : ''}) — không phải kết quả đối sánh giai điệu thực tế.
+        </div>
+      )}
       {/* Best Match Card */}
       <div className="p-4 rounded-[10px] bg-sonara-elevated border border-sonara-border space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -107,16 +112,20 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
             className="w-20 h-20 rounded-[6px] object-cover shrink-0 border border-sonara-border"
           />
           <div className="min-w-0 flex-1 space-y-1">
-            <Link
-              to={`/track/${best.id}`}
-              onClick={() => toggleHumModal(false)}
-              className="block text-[18px] font-bold leading-snug hover:underline truncate"
-            >
-              {best.title}
-            </Link>
+            {best.isDemoTrack ? (
+              <p className="block text-[18px] font-bold leading-snug truncate">{best.title}</p>
+            ) : (
+              <Link
+                to={`/track/${best.id}`}
+                onClick={() => toggleHumModal(false)}
+                className="block text-[18px] font-bold leading-snug hover:underline truncate"
+              >
+                {best.title}
+              </Link>
+            )}
             <p className="text-[14px] text-sonara-secondary truncate">{best.artist}</p>
             <p className="text-[12px] text-sonara-subtext font-mono">
-              Đoạn khớp tại {formatTime(Math.round((best.match_offset_ms || 32000) / 1000))}
+              Đoạn khớp tại {formatTime(Math.round((best.match_offset_ms ?? 0) / 1000))}
             </p>
           </div>
         </div>
@@ -128,7 +137,7 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
             onClick={() => playFromMatchedSegment(best)}
           >
             <Play size={16} strokeWidth={1.5} fill="currentColor" />
-            Phát từ đoạn khớp ({formatTime(Math.round((best.match_offset_ms || 32000) / 1000))})
+            Phát từ đoạn khớp ({formatTime(Math.round((best.match_offset_ms ?? 0) / 1000))})
           </button>
           <button type="button" className="ui-button ui-button-secondary" onClick={onReRecord}>
             <RotateCcw size={15} strokeWidth={1.5} /> Hum lại
@@ -180,13 +189,17 @@ export function HumResultView({ result, onReRecord, onNoMatch }) {
                   className="w-10 h-10 rounded-[6px] object-cover shrink-0"
                 />
                 <div className="min-w-0 flex-1">
-                  <Link
-                    to={`/track/${item.id}`}
-                    onClick={() => toggleHumModal(false)}
-                    className="block text-[14px] font-medium truncate hover:underline"
-                  >
-                    {item.title}
-                  </Link>
+                  {item.isDemoTrack ? (
+                    <p className="block text-[14px] font-medium truncate">{item.title}</p>
+                  ) : (
+                    <Link
+                      to={`/track/${item.id}`}
+                      onClick={() => toggleHumModal(false)}
+                      className="block text-[14px] font-medium truncate hover:underline"
+                    >
+                      {item.title}
+                    </Link>
+                  )}
                   <p className="text-[12px] text-sonara-secondary truncate">{item.artist}</p>
                 </div>
                 <span className="font-mono text-[12px] text-sonara-secondary shrink-0">

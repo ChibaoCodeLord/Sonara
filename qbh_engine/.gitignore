@@ -46,3 +46,4 @@ __pycache__/
 
 !/neural_reranker.py
 !/similarity_cnn.py
+!/scalable_index_v8.py

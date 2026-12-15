@@ -11,7 +11,8 @@ import {
 import { upload as uploadWithProgress } from './api';
 
 const ALL_SEARCH_MODES = [
-  { value: 'cascade', label: '2 Phase: Model AI Top K → Giai điệu DTW (Khuyên dùng)' },
+  { value: 'v8_sota', label: 'V8 SOTA: 256-D Diagonal Shingle + Multi-Key TTA (Khuyên dùng cho V8)' },
+  { value: 'cascade', label: '2 Phase: Model AI Top K → Giai điệu DTW' },
   { value: 'two_model_cnn', label: '2 Model: Phase 1 (Top K) → Phase 2 CNN Stage 5' },
   { value: 'embedding', label: '1 Phase: Đối chiếu trực tiếp Model AI (Nhanh nhất)' },
   { value: 'hybrid', label: 'Kết hợp song song: Model AI + DTW + Vocal (RRF)' },
@@ -20,6 +21,7 @@ const ALL_SEARCH_MODES = [
 ];
 
 const MODE_HINTS = {
+  v8_sota: 'Chế độ chuẩn của V8: lọc thô 256-D rồi chấm lại bằng Multi-Tempo Diagonal Shingle L=(8,16) và Multi-Key TTA (-1, 0, +1).',
   cascade: 'Phase 1 dùng Model AI lọc Top K ứng viên, Phase 2 dùng DTW căn chỉnh giai điệu để chọn đoạn khớp chính xác.',
   two_model_cnn: 'Phase 1 dùng Model đang chọn (vd QBH v8) lọc Top K ứng viên, Phase 2 dùng Model thứ 2 (QBH v6.2 + CNN Stage 5) chấm lại bản đồ tương đồng để chọn bài chính xác nhất.',
   embedding: 'Tìm 1 phase trực tiếp bằng cosine embedding của Model AI — tốc độ nhanh nhất.',
@@ -86,7 +88,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   );
   const [selectedModelCode, setSelectedModelCode] = useState('');
   const [corpusSource, setCorpusSource] = useState('demo_library');
-  const [searchMode, setSearchMode] = useState('cascade');
+  const [searchMode, setSearchMode] = useState('v8_sota');
   const [trimSilence, setTrimSilence] = useState(false);
   const [bandpass, setBandpass] = useState(false);
   const [noiseReduction, setNoiseReduction] = useState('0');
@@ -112,7 +114,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   useEffect(() => {
     if (activeConfig && !selectedModelCode) {
       setSelectedModelCode(activeConfig.active_model_code || '');
-      setSearchMode(activeConfig.default_search_mode || 'cascade');
+      setSearchMode(activeConfig.default_search_mode || 'v8_sota');
     }
     if (activeConfig?.active_corpus) {
       setCorpusSource(activeConfig.active_corpus);
@@ -267,7 +269,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
     }
   };
 
-  const runSearch = async (cascadeK = 20) => {
+  const runSearch = async (cascadeK = activeConfig?.default_cascade_k || 200) => {
     if (!queryBlob || busy || recording) return;
     setBusy(true);
     setStatusError(false);
@@ -527,7 +529,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
 
           {/* Action Row */}
           <div className="ad-actions">
-            <Button variant="primary" disabled={!queryBlob || busy || recording} onClick={() => runSearch(20)}>
+            <Button variant="primary" disabled={!queryBlob || busy || recording} onClick={() => runSearch()}>
               <Search size={15} /> {busy ? 'Đang đối chiếu…' : 'Tìm trong thư viện'}
             </Button>
             <Button disabled={busy || recording} onClick={runSelfTest}>
@@ -1212,8 +1214,8 @@ function HumModelsManager({ modelsData, onReload }) {
 
   const [systemModelId, setSystemModelId] = useState('');
   const [systemCorpus, setSystemCorpus] = useState('demo_library');
-  const [systemSearchMode, setSystemSearchMode] = useState('cascade');
-  const [systemCascadeK, setSystemCascadeK] = useState(20);
+  const [systemSearchMode, setSystemSearchMode] = useState('v8_sota');
+  const [systemCascadeK, setSystemCascadeK] = useState(200);
   const [savingSystem, setSavingSystem] = useState(false);
 
   // Add/Edit Model Modal State
@@ -1441,8 +1443,10 @@ function HumModelsManager({ modelsData, onReload }) {
             </Field>
             <Field label="Cascade Top K">
               <select value={systemCascadeK} onChange={e => setSystemCascadeK(Number(e.target.value))} disabled={savingSystem}>
-                <option value={20}>Top 20 (Nhanh · Khuyến nghị)</option>
+                <option value={20}>Top 20 (Cho chế độ DTW/CNN cũ)</option>
                 <option value={40}>Top 40 (Mở rộng độ phủ)</option>
+                <option value={150}>Top 150 (Cân bằng tốc độ/độ phủ)</option>
+                <option value={200}>Top 200 (Chuẩn V8 SOTA · Khuyến nghị)</option>
               </select>
             </Field>
             <Field label="Kho bài hát mặc định">

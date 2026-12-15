@@ -4,31 +4,152 @@ from io import BytesIO
 import hashlib
 import json
 import math
+import os
+import shutil
+import subprocess
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
+import torch.nn.functional as F
 import soundfile as sf
 import librosa
 from model_definitions import Model, AudioPreprocessor, CQTExtractor
 from melody import MelodyCache, align_melody, reciprocal_rank_fusion
 from query_processing import process_query
 from feedback import FeedbackStore
+from scalable_index_v8 import ScalableTwoStageIndex, score_v8_pair_fast
 
 ROOT=Path(__file__).resolve().parent
 AUDIO_EXTENSIONS={'.mp3','.wav','.flac','.ogg','.m4a'}
 DIVERSE_MODES=('neural_residual_diverse','neural_residual_rrf')
 FUSION_MODES=('neural_residual_rrf','neural_v7_stage4_rrf')
 NEURAL_MODES=('neural','neural_residual','neural_hard_negatives','neural_stage4','neural_stage5','neural_v7_stage4','neural_v7_stage4_rrf','neural_v7_finetuned',*DIVERSE_MODES)
-SEARCH_MODES=('embedding','melody','hybrid','cascade','two_model_cnn',*NEURAL_MODES)
+SEARCH_MODES=('v8_sota','embedding','melody','hybrid','cascade','two_model_cnn',*NEURAL_MODES)
 DIVERSE_WINDOWS=6
 WINDOW_OVERLAP_PENALTY=.15
 NEURAL_RRF_K=10.
 CASCADE_CANDIDATES=20
+V8_SHORTLIST_K=200
+V8_HNSW_SONG_THRESHOLD=1000
 EXPECTED_PREPROCESSING={'version':'coverhunter_official_log_v2_chunk_mask','sample_rate':16000,
     'chunk_seconds':10.0,'hop_seconds':3.0,'n_bins':96,'hop_size':.04,
     'mean_size':3,'target_frames':83,'floor_db':None,'magnitude_eps':1e-9}
+_V8_DIAG_KERNELS={}
+
+
+def _find_ffmpeg():
+    exe=shutil.which('ffmpeg')
+    if exe:return exe
+    winget_root=Path.home()/'AppData/Local/Microsoft/WinGet/Packages'
+    if winget_root.is_dir():
+        for match in winget_root.glob('Gyan.FFmpeg*/**/ffmpeg.exe'):
+            if match.is_file():return str(match)
+    return None
+
+
+def _decode_with_ffmpeg(source):
+    ffmpeg=_find_ffmpeg()
+    if not ffmpeg:
+        raise ValueError('Không đọc được audio (thiếu ffmpeg để giải mã định dạng trình duyệt).')
+    if isinstance(source,BytesIO):
+        raw_bytes=source.getvalue()
+        cmd=[ffmpeg,'-hide_banner','-loglevel','error','-i','pipe:0','-f','wav','-ac','1','-ar','16000','pipe:1']
+        proc=subprocess.run(cmd,input=raw_bytes,capture_output=True,timeout=25)
+    else:
+        cmd=[ffmpeg,'-hide_banner','-loglevel','error','-i',str(source),'-f','wav','-ac','1','-ar','16000','pipe:1']
+        proc=subprocess.run(cmd,capture_output=True,timeout=25)
+    if proc.returncode!=0 or not proc.stdout:
+        raise ValueError('Không đọc được audio. Hãy dùng WAV, MP3 hoặc FLAC.')
+    return sf.read(BytesIO(proc.stdout),dtype='float32',always_2d=True)
+
+
+def _get_v8_diagonal_kernels(lengths=(8,16)):
+    out={}
+    for L in lengths:
+        L=int(L)
+        if L not in _V8_DIAG_KERNELS:
+            slopes=[1.0,0.8,1.25] if L>=5 else [1.0]
+            W=int(round(max(slopes)*(L-1)))+1
+            mats=[]
+            for s in slopes:
+                mat=torch.zeros((L,W),dtype=torch.float32)
+                for i in range(L):
+                    col=min(W-1,int(round(s*i)))
+                    mat[i,col]=1.0/float(L)
+                mats.append(mat)
+            _V8_DIAG_KERNELS[L]=torch.stack(mats,dim=0).unsqueeze(1)
+        out[L]=_V8_DIAG_KERNELS[L]
+    return out
+
+
+def _shift_cqt_semitones(cqts,shift):
+    if shift==0:return cqts
+    shifted=[]
+    for c in cqts:
+        floor_val=c.amin(dim=1,keepdim=True)
+        sc=torch.roll(c,shifts=int(shift),dims=1)
+        if shift>0:sc[:,:shift,:]=floor_val
+        elif shift<0:sc[:,shift:,:]=floor_val
+        shifted.append(sc)
+    return shifted
+
+
+def _v8_score_pair(q_global,q_local,ref_global,ref_local,ref_starts,ref_duration,lengths=(8,16),local_frames=41):
+    g_sims=np.clip(q_global.astype(np.float32)@ref_global.astype(np.float32).T,-1.0,1.0)
+    qi_g,ri_g=np.unravel_index(int(g_sims.argmax()),g_sims.shape)
+    global_max=float(g_sims[qi_g,ri_g])
+
+    sim=np.clip(q_local.astype(np.float32)@ref_local.astype(np.float32).T,-1.0,1.0)
+    max_per_q=sim.max(axis=1)
+    if len(max_per_q)>4:
+        k=max(1,int(round(0.85*len(max_per_q))))
+        q85=float(np.partition(max_per_q,-k)[-k:].mean())
+    else:
+        q85=float(max_per_q.mean())
+
+    kernels=_get_v8_diagonal_kernels(lengths)
+    Tq,Tr=sim.shape
+    sim_t=torch.from_numpy(np.ascontiguousarray(sim,dtype=np.float32)).unsqueeze(0).unsqueeze(0)
+    diag_vals=[]
+    best_r_frame=None
+    best_q_frame=None
+    for L in sorted(kernels.keys()):
+        kernel=kernels[L]
+        if Tq>=L and Tr>=kernel.shape[-1]:
+            conv_out=F.conv2d(sim_t,kernel)
+            best_sh=conv_out.amax(dim=(1,3)).squeeze(0)
+            n_sh=len(best_sh)
+            if n_sh>2:
+                k_sh=max(1,int(round(0.80*n_sh)))
+                diag_vals.append(float(torch.topk(best_sh,k=k_sh).values.mean().item()))
+            else:
+                diag_vals.append(float(best_sh.mean().item()))
+            flat_idx=int(conv_out.argmax().item())
+            _, _, q_pos, r_pos=np.unravel_index(flat_idx,conv_out.shape)
+            best_q_frame=int(q_pos)
+            best_r_frame=int(r_pos)
+    if not diag_vals:
+        diag_shingle=q85
+    elif len(diag_vals)==2:
+        diag_shingle=float(0.60*diag_vals[0]+0.40*diag_vals[1])
+    else:
+        diag_shingle=float(np.mean(diag_vals))
+
+    fused_diag=float(0.50*q85+0.30*diag_shingle+0.20*global_max)
+    v8_sota=float(0.70*diag_shingle+0.30*fused_diag)
+
+    if best_r_frame is not None and len(ref_starts)>0:
+        chunk_idx=min(len(ref_starts)-1,best_r_frame//max(1,local_frames))
+        sub_offset=((best_r_frame%max(1,local_frames))/max(1,local_frames))*10.0
+        match_start=min(max(0.0,float(ref_duration)-1.0),float(ref_starts[chunk_idx])+sub_offset)
+        q_chunk=min(max(0,best_q_frame//max(1,local_frames)),max(0,len(q_global)-1))
+    else:
+        match_start=float(ref_starts[ri_g]) if len(ref_starts) else 0.0
+        q_chunk=int(qi_g)
+    return v8_sota,diag_shingle,fused_diag,q85,global_max,match_start,q_chunk
 
 def file_hash(path):
     digest=hashlib.sha256()
@@ -56,7 +177,7 @@ class DemoEngine:
     is_v6=False
     local_weight=1.0
     embedding_scorer=None
-    def __init__(self,checkpoint=None,device=None,search_mode='hybrid',stem_root=None,feedback_root=None,corpus_source='demo_library',defer_rebuild=False):
+    def __init__(self,checkpoint=None,device=None,search_mode='v8_sota',stem_root=None,feedback_root=None,corpus_source='demo_library',defer_rebuild=False):
         started=time.perf_counter()
         if search_mode not in SEARCH_MODES:raise ValueError('Unknown search mode')
         self.search_mode=search_mode
@@ -65,12 +186,21 @@ class DemoEngine:
         self._rebuild_cancel=threading.Event()
         self._bg_thread=None
         self._cross_reranker=None
+        self.v8_index=None
         self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':0,'total':0,'current':'','error':None}
         self.stem_root=Path(stem_root) if stem_root else ROOT/'stems'
         self.melody_cache=MelodyCache(ROOT/'.cache/melody')
         self.feedback=FeedbackStore(feedback_root if feedback_root is not None else ROOT/'feedback')
         if checkpoint is None:
-            preferred=next((ROOT/name for name in ('checkpoints/qbh_final_v6_2_best.pth','qbh_v4.zip','checkpoints/qbh_v3_inference.pt','qbh_v3.zip') if (ROOT/name).is_file()),None)
+            preferred=next((ROOT/name for name in (
+                'checkpoints/qbh_final_v8_finetune_best.pth',
+                'checkpoints/qbh_final_v8_seed123_best.pth',
+                'checkpoints/qbh_final_v8_base_best.pth',
+                'checkpoints/qbh_final_v6_2_best.pth',
+                'qbh_v4.zip',
+                'checkpoints/qbh_v3_inference.pt',
+                'qbh_v3.zip',
+            ) if (ROOT/name).is_file()),None)
             if preferred is not None:checkpoint=preferred
             else:
                 candidates=[p for p in ROOT.glob('best*') if p.suffix.lower() in {'.pth','.pt','.zip'}]
@@ -91,7 +221,8 @@ class DemoEngine:
                     if len(weights)!=1:raise ValueError('ZIP cần chứa đúng một checkpoint .pth/.pt')
                     checkpoint_source=BytesIO(archive.read(weights[0]))
         checkpoint=torch.load(checkpoint_source,map_location='cpu',weights_only=False)
-        pipeline=checkpoint.get('run_contract',{}).get('config',{}).get('pipeline')
+        cfg=checkpoint.get('run_contract',{}).get('config',{})
+        pipeline=cfg.get('pipeline')
         profiles={
             'qbh_final_v6_1':('QBH v6.1',.5,'0.5 local MaxMean + 0.5 global max'),
             'qbh_final_v6_2':('QBH v6.2',.75,'0.75 local MaxMean + 0.25 global max'),
@@ -99,11 +230,17 @@ class DemoEngine:
         self.is_v6=pipeline in profiles
         self.is_v7=pipeline=='qbh_final_v7_final'
         self.is_v8=pipeline=='qbh_final_v8_2x_41f_256d'
+        self.input_layer=cfg.get('input_layer','conv2d') if (self.is_v6 or self.is_v7 or self.is_v8) else 'conv2d'
+        self.embedding_dim=int(cfg.get('embedding_dim',128)) if (self.is_v6 or self.is_v7 or self.is_v8) else 128
+        self.local_frames=int(cfg.get('local_frames',41 if self.input_layer=='conv2d2' else 20))
+        self.shingle_lengths=tuple(int(x) for x in cfg.get('shingle_lengths',(8,16) if self.is_v8 else (4,8)))
+        self.test_pitch_shifts=tuple(int(x) for x in cfg.get('test_pitch_shifts',(-1,0,1) if self.is_v8 else (0,)))
         self.model_label,self.local_weight,self.embedding_scorer=profiles.get(pipeline,('Model v3',1.,None))
         if self.is_v7:
             self.model_label='QBH v7 · MaxMean đối chiếu'
         elif self.is_v8:
-            self.model_label='QBH v8 · Diagonal Shingle'
+            self.model_label='QBH v8 · Diagonal Shingle (256D)'
+            self.embedding_scorer='0.70 diag_shingle + 0.30 fused_diag'
         self.preprocessing=dict(EXPECTED_PREPROCESSING)
         if self.is_v6 or self.is_v7 or self.is_v8:
             pre=checkpoint['run_contract']['preprocessing']
@@ -142,7 +279,7 @@ class DemoEngine:
             raise ValueError('Local scorer checkpoint không được hỗ trợ')
         self.device=torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
         torch.set_num_threads(min(4,max(1,__import__('os').cpu_count() or 1)))
-        hp={'input_dim':96,'embed_dim':128,'encoder':{'output_dims':128,'num_blocks':6,'attention_dim':256},
+        hp={'input_dim':96,'embed_dim':128,'encoder':{'output_dims':128,'num_blocks':6,'attention_dim':256,'input_layer':self.input_layer},
             'pool_type':'attention','ce':{'output_dims':30000,'weight':1.,'gamma':2},
             'triplet':{'margin':.3,'weight':.1},'center':{'weight':0.}}
         self.model=Model(hp)
@@ -154,17 +291,38 @@ class DemoEngine:
             raise ValueError('Checkpoint có NaN/Inf')
         self.model.load_state_dict(backbone,strict=True)
         self.model.to(self.device).eval()
+        if self.embedding_dim!=128 and 'local_projection.weight' in state and 'global_projection.weight' in state:
+            self.local_projection=torch.nn.Linear(128,self.embedding_dim)
+            self.global_projection=torch.nn.Linear(128,self.embedding_dim)
+            self.local_projection.load_state_dict({'weight':state['local_projection.weight'],'bias':state['local_projection.bias']},strict=True)
+            self.global_projection.load_state_dict({'weight':state['global_projection.weight'],'bias':state['global_projection.bias']},strict=True)
+            self.local_projection.to(self.device).eval()
+            self.global_projection.to(self.device).eval()
+            self.has_v8_projections=True
+        else:
+            self.local_projection=torch.nn.Identity()
+            self.global_projection=torch.nn.Identity()
+            self.embedding_dim=128
+            self.has_v8_projections=False
+        self.cache_schema={'input_layer':self.input_layer,'embedding_dim':self.embedding_dim,'local_frames':self.local_frames} if (self.is_v8 or self.has_v8_projections or self.input_layer!='conv2d') else None
         self.prep=AudioPreprocessor(sample_rate=16000,chunk_duration=10.,hop_duration=3.)
         self.cqt=CQTExtractor(sample_rate=16000,target_frames=83)
         self.cqt.cqt_impl.floor_db=self.preprocessing['floor_db']
         self.info={'checkpoint':self.checkpoint.name,'schema_version':schema,'epoch':checkpoint.get('epoch'),
                    'validation_mrr':checkpoint.get('best_val_mrr',checkpoint.get('best_mrr')),'label':self.model_label,'pipeline':pipeline,'embedding_scorer':self.embedding_scorer or self.local_reduction,'device':str(self.device),
-                   'loaded_tensors':len(backbone),'checkpoint_sha256':self.checkpoint_hash,
+                   'loaded_tensors':len(backbone)+(4 if self.has_v8_projections else 0),'checkpoint_sha256':self.checkpoint_hash,
+                   'input_layer':self.input_layer,'embedding_dim':self.embedding_dim,'local_frames':self.local_frames,
+                   'shingle_lengths':list(self.shingle_lengths),'test_pitch_shifts':list(self.test_pitch_shifts),
                    'local_reduction':self.local_reduction,'bpwr_pairs':self.bpwr_pairs,
-                   'search_mode':search_mode,'corpus_source':self.corpus_source,'cascade_candidates':CASCADE_CANDIDATES,
+                   'search_mode':search_mode,'corpus_source':self.corpus_source,
+                   'cascade_candidates':V8_SHORTLIST_K if self.is_v8 else CASCADE_CANDIDATES,
+                   'v8_shortlist_k':V8_SHORTLIST_K if self.is_v8 else None,
+                   'v8_index_backend':'pending' if self.is_v8 else None,
                    'melody_contract':self.melody_cache.extractor.contract,
                    'alignment_policy':'slope_bounded_subsequence_v1_pitch_coverage_0.1',
-                   'preprocessing':self.preprocessing}
+                   'preprocessing':self.preprocessing,
+                   'vocal_songs':0,
+                   'vocal_ranking_enabled':False}
         self.cache_dir=ROOT/'.cache/embeddings';self.cache_dir.mkdir(parents=True,exist_ok=True)
         (ROOT/'library').mkdir(exist_ok=True)
         (ROOT/'catalog_library').mkdir(exist_ok=True)
@@ -223,7 +381,8 @@ class DemoEngine:
     @staticmethod
     def load_wave(source,max_seconds=1800):
         try:y,sr=sf.read(source,dtype='float32',always_2d=True)
-        except Exception as error:raise ValueError('Không đọc được audio. Hãy dùng WAV, MP3 hoặc FLAC.') from error
+        except Exception:
+            y,sr=_decode_with_ffmpeg(source)
         if len(y)==0 or not np.isfinite(y).all():raise ValueError('Audio rỗng hoặc NaN/Inf')
         duration=len(y)/sr
         if duration>max_seconds:raise ValueError(f'Audio vượt quá {max_seconds} giây')
@@ -234,23 +393,47 @@ class DemoEngine:
         y=y/max(.001,peak)*.999
         return np.asarray(y,dtype='float32'),duration
 
-    def extract(self,y):
+    def _chunk_starts(self,y):
+        if len(y)<=160000:return [0.]
+        starts=[i/16000 for i in range(0,len(y)-160000+1,48000)]
+        final=(len(y)-160000)/16000
+        if final>starts[-1]:starts.append(final)
+        return starts
+
+    def extract_cqts(self,y):
         chunks=self.prep.slice_into_chunks(y)
-        if len(y)<=160000:starts=[0.]
-        else:
-            starts=[i/16000 for i in range(0,len(y)-160000+1,48000)]
-            final=(len(y)-160000)/16000
-            if final>starts[-1]:starts.append(final)
+        starts=self._chunk_starts(y)
         assert len(chunks)==len(starts)
-        features=[]
+        return [self.cqt.extract(c) for c in chunks],starts
+
+    def encode_cqt_list(self,cqt_list):
+        global_feats=[];local_feats=[]
         with torch.inference_mode():
-            for offset in range(0,len(chunks),16):
-                cqts=torch.stack([self.cqt.extract(c) for c in chunks[offset:offset+16]])
-                vector=self.model(cqts[:,0].transpose(1,2).to(self.device))
-                vector=torch.nn.functional.normalize(vector.float(),dim=-1)
-                if not torch.isfinite(vector).all():raise ValueError('Embedding NaN/Inf')
-                features.append(vector.cpu().numpy())
-        return np.concatenate(features),starts
+            for offset in range(0,len(cqt_list),16):
+                cqts=torch.stack(cqt_list[offset:offset+16])
+                frames=self.model.encode_frames(cqts[:,0].transpose(1,2).to(self.device))
+                pooled=self.model._pool_layer(frames)
+                g_vec=F.normalize(self.global_projection(pooled.float()),dim=-1)
+                l_vec=F.normalize(self.local_projection(frames.float()),dim=-1)
+                if not torch.isfinite(g_vec).all() or not torch.isfinite(l_vec).all():
+                    raise ValueError('Embedding NaN/Inf')
+                global_feats.append(g_vec.cpu().numpy())
+                local_feats.append(l_vec.reshape(-1,self.embedding_dim).cpu().numpy().astype(np.float16))
+        return np.concatenate(global_feats),np.concatenate(local_feats)
+
+    def extract(self,y):
+        cqt_list,starts=self.extract_cqts(y)
+        g_np,_=self.encode_cqt_list(cqt_list)
+        return g_np,starts
+
+    def extract_v8(self,y,pitch_shifts=(0,)):
+        base_cqts,starts=self.extract_cqts(y)
+        out={}
+        for sh in pitch_shifts:
+            shifted=_shift_cqt_semitones(base_cqts,int(sh))
+            g_np,l_np=self.encode_cqt_list(shifted)
+            out[int(sh)]=(g_np,l_np.astype(np.float32))
+        return out,starts
 
     def _load_catalog_manifest(self):
         manifest_path=ROOT/'catalog_library'/'catalog_manifest.json'
@@ -275,6 +458,13 @@ class DemoEngine:
             sources=sorted(p for p in list(ROOT.iterdir())+list((ROOT/'library').iterdir())
                            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
         updated={}
+        v8_idx=None
+        if self.is_v8:
+            memmap_dir=ROOT/'.cache'/'v8_memmap'/self.corpus_source/self.checkpoint_hash[:12]
+            v8_idx=ScalableTwoStageIndex(
+                memmap_dir,dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
+                hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
+            )
         total=len(sources)
         self.indexing_status={'active':bool(total),'corpus_source':self.corpus_source,'done':0,'total':total,'current':'','error':None}
         for idx,path in enumerate(sources,1):
@@ -285,26 +475,57 @@ class DemoEngine:
             try:
                 sha=file_hash(path);song_id=sha[:20]
                 if song_id in updated:continue
-                key=digest_json({'model':self.checkpoint_hash,'audio':sha,'preprocessing':self.preprocessing})
+                cache_payload={'model':self.checkpoint_hash,'audio':sha,'preprocessing':self.preprocessing}
+                if self.cache_schema is not None:cache_payload['v8']=self.cache_schema
+                key=digest_json(cache_payload)
                 cache=self.cache_dir/(key+'.npz')
+                local_embeddings=None
                 if cache.exists():
-                    with np.load(cache,allow_pickle=False) as saved:
-                        embeddings=saved['embeddings'];starts=saved['starts'].tolist();duration=float(saved['duration'])
-                else:
+                    try:
+                        with np.load(cache,allow_pickle=False) as saved:
+                            embeddings=saved['embeddings'];starts=saved['starts'].tolist();duration=float(saved['duration'])
+                            expected_frames=len(starts)*self.local_frames
+                            if self.is_v8 and v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames):
+                                local_embeddings=None
+                            elif 'local_embeddings' in saved.files:
+                                local_embeddings=saved['local_embeddings']
+                        if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
+                            raise ValueError('Embedding cache lỗi: '+str(cache))
+                        if self.is_v8:
+                            has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,len(starts)*self.local_frames)
+                            has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(len(starts)*self.local_frames,self.embedding_dim)
+                            if not has_disk and not has_mem:
+                                raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
+                    except Exception:
+                        cache.unlink(missing_ok=True)
+                        local_embeddings=None
+                if not cache.exists():
                     print('Indexing:',path.name,flush=True)
                     y,duration=self.load_wave(path)
-                    embeddings,starts=self.extract(y)
+                    cqt_list,starts=self.extract_cqts(y)
+                    embeddings,local_embeddings=self.encode_cqt_list(cqt_list)
                     temp=cache.with_suffix('.tmp')
                     with temp.open('wb') as stream:
-                        np.savez_compressed(stream,embeddings=embeddings,starts=np.array(starts),duration=duration)
+                        save_kwargs={'embeddings':embeddings,'starts':np.array(starts),'duration':duration}
+                        if self.is_v8:save_kwargs['local_embeddings']=local_embeddings
+                        np.savez_compressed(stream,**save_kwargs)
                     temp.replace(cache)
-                if embeddings.ndim!=2 or embeddings.shape!=(len(starts),128) or not np.isfinite(embeddings).all():
+                if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
                     raise ValueError('Embedding cache lỗi: '+str(cache))
+                if self.is_v8:
+                    expected_frames=len(starts)*self.local_frames
+                    has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames)
+                    has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(expected_frames,self.embedding_dim)
+                    if not has_disk and not has_mem:
+                        raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
+                    if v8_idx is not None:
+                        v8_idx.add_song(song_id,embeddings,local_embeddings=local_embeddings,expected_local_frames=expected_frames)
+                    local_embeddings=None
                 meta=manifest.get(path.stem) or manifest.get(path.name) or {}
                 title=f"{meta['title']} — {meta['artist']}" if (meta.get('title') and meta.get('artist')) else (meta.get('title') or path.stem)
                 updated[song_id]={'song_id':song_id,'title':title,'catalog_track_id':meta.get('track_id') or None,'path':path,'sha256':sha,
-                                  'embeddings':embeddings,'starts':starts,'duration':duration}
-                if self.search_mode!='embedding':
+                                  'embeddings':embeddings,'local_embeddings':local_embeddings,'starts':starts,'duration':duration}
+                if self.search_mode not in {'embedding','v8_sota'}:
                     updated[song_id]['melody']=self.melody_cache.get(sha,lambda:self.load_wave(path)[0])
             except Exception as err:
                 print(f'Skip corrupt/unreadable audio {path.name}: {err}',flush=True)
@@ -320,23 +541,41 @@ class DemoEngine:
                 if meta.get('vocal_sha256')!=stem_sha:raise ValueError('Vocal stem hash mismatch: '+str(stem_audio))
                 stem_y,stem_duration=self.load_wave(stem_audio)
                 if abs(stem_duration-duration)>.15:raise ValueError('Vocal stem timeline mismatch')
-                stem_key=digest_json({'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing})
+                stem_payload={'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing}
+                if self.cache_schema is not None:stem_payload['v8']=self.cache_schema
+                stem_key=digest_json(stem_payload)
                 stem_cache=self.cache_dir/(stem_key+'.npz')
+                stem_local=None
                 if stem_cache.exists():
-                    with np.load(stem_cache,allow_pickle=False) as saved:
-                        stem_embedding=saved['embeddings'];stem_starts=saved['starts'].tolist()
-                else:
-                    stem_embedding,stem_starts=self.extract(stem_y)
+                    try:
+                        with np.load(stem_cache,allow_pickle=False) as saved:
+                            stem_embedding=saved['embeddings'];stem_starts=saved['starts'].tolist()
+                            if 'local_embeddings' in saved.files:stem_local=saved['local_embeddings']
+                        if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),self.embedding_dim)
+                            or not np.isfinite(stem_embedding).all() or not len(stem_starts)
+                            or not np.isfinite(stem_starts).all() or np.any(np.diff(stem_starts)<=0)
+                            or (self.is_v8 and (stem_local is None or stem_local.ndim!=2 or stem_local.shape!=(len(stem_starts)*self.local_frames,self.embedding_dim)))):
+                            raise ValueError('Vocal embedding cache lỗi: '+str(stem_cache))
+                    except Exception:
+                        stem_cache.unlink(missing_ok=True)
+                        stem_local=None
+                if not stem_cache.exists():
+                    stem_cqts,stem_starts=self.extract_cqts(stem_y)
+                    stem_embedding,stem_local=self.encode_cqt_list(stem_cqts)
                     temporary=stem_cache.with_suffix('.tmp')
-                    with temporary.open('wb') as stream:np.savez_compressed(stream,embeddings=stem_embedding,starts=stem_starts)
+                    with temporary.open('wb') as stream:
+                        save_kwargs={'embeddings':stem_embedding,'starts':stem_starts}
+                        if self.is_v8:save_kwargs['local_embeddings']=stem_local
+                        np.savez_compressed(stream,**save_kwargs)
                     temporary.replace(stem_cache)
-                if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),128)
+                if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),self.embedding_dim)
                     or not np.isfinite(stem_embedding).all() or not len(stem_starts)
                     or not np.isfinite(stem_starts).all() or np.any(np.diff(stem_starts)<=0)):
                     raise ValueError('Vocal embedding cache lỗi: '+str(stem_cache))
                 updated[song_id]['vocal_embeddings']=stem_embedding
+                updated[song_id]['vocal_local_embeddings']=stem_local
                 updated[song_id]['vocal_starts']=stem_starts
-                if self.search_mode!='embedding':
+                if self.search_mode not in {'embedding','v8_sota'}:
                     updated[song_id]['vocal_melody']=self.melody_cache.get(stem_sha,lambda:stem_y)
                 updated[song_id]['vocal_source']=meta.get('model','external')
             if cancel_event and idx%10==0:
@@ -344,8 +583,12 @@ class DemoEngine:
         if cancel_event and cancel_event.is_set():
             self.indexing_status={**self.indexing_status,'active':False}
             return None
+        if v8_idx is not None:
+            v8_idx.build()
+        self.v8_index=v8_idx
         self.songs=updated
         self.info['corpus_source']=self.corpus_source
+        self.info['v8_index_backend']=v8_idx.backend if v8_idx is not None else None
         self.info['vocal_songs']=sum('vocal_embeddings' in song for song in updated.values())
         self.info['vocal_ranking_enabled']=bool(updated) and self.info['vocal_songs']==len(updated)
         self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':total,'total':total,'current':'','error':None}
@@ -368,6 +611,7 @@ class DemoEngine:
             # Only clear live songs immediately when switching between different corpora
             if not same_corpus:
                 self.songs={}
+                self.v8_index=None
             def worker():
                 try:
                     self.rebuild(target,cancel_event=cancel)
@@ -391,8 +635,8 @@ class DemoEngine:
             return self.rebuild(corpus_source)
 
     def library(self):
-        return [{k:v for k,v in song.items() if k not in {'path','embeddings','starts','melody',
-                  'vocal_embeddings','vocal_starts','vocal_melody'}} |
+        return [{k:v for k,v in song.items() if k not in {'path','embeddings','local_embeddings','starts','melody',
+                  'vocal_embeddings','vocal_local_embeddings','vocal_starts','vocal_melody'}} |
                 {'chunks':len(song['starts'])} for song in self.songs.values()]
 
     def save_index(self):
@@ -445,19 +689,24 @@ class DemoEngine:
         if top_k is not None and (type(top_k) is not int or top_k<1):raise ValueError('Invalid top_k')
         mode=search_mode or self.search_mode
         if mode not in SEARCH_MODES:raise ValueError('Unknown search mode')
-        cascade_k=CASCADE_CANDIDATES if cascade_k is None else cascade_k
+        cascade_k=(V8_SHORTLIST_K if (self.is_v8 and mode=='v8_sota') else CASCADE_CANDIDATES) if cascade_k is None else cascade_k
         if type(cascade_k) is not int or cascade_k<1:
             raise ValueError('Top K trước DTW phải là số nguyên dương')
         neural=mode in NEURAL_MODES
         two_model_cnn=mode=='two_model_cnn'
         diverse=mode in DIVERSE_MODES
+        use_v8=self.is_v8 and not neural and not two_model_cnn and mode!='melody'
         started=time.perf_counter()
+        v8_queries=None
         if neural:
             reranker=getattr(self,'neural_residual' if diverse else 'neural_v7_stage4' if mode=='neural_v7_stage4_rrf' else mode,None)
             if reranker is None:
                 raise ValueError('Hãy chọn encoder tương thích với chế độ CNN này')
             neural_query=reranker.encode(y,3.)
             query,qstarts=neural_query[2].numpy(),neural_query[3].tolist()
+        elif use_v8:
+            v8_queries,qstarts=self.extract_v8(y,self.test_pitch_shifts)
+            query=v8_queries[0][0] if 0 in v8_queries else next(iter(v8_queries.values()))[0]
         else:
             query,qstarts=self.extract(y)
         cross_reranker=None
@@ -466,34 +715,121 @@ class DemoEngine:
             cross_reranker=self._get_cross_model_reranker()
             cross_query=cross_reranker.encode(y,3.)
         query_melody=None
-        if mode!='embedding' and not neural and not two_model_cnn:
+        if mode not in {'embedding','v8_sota'} and not neural and not two_model_cnn:
             query_hash=hashlib.sha256(np.asarray(y,dtype=np.float32).tobytes()).hexdigest()
             query_melody=self.melody_cache.get(query_hash,lambda:y,query=True)
         encoded=time.perf_counter();results=[]
         embedding_scores={};melody_scores={};vocal_scores={}
-        for song in songs_snapshot:
-            similarities=np.clip(query@song['embeddings'].T,-1.,1.)
-            local=local_similarity_score(similarities,self.local_reduction,self.bpwr_pairs)
-            if self.is_v6:local=self.local_weight*local+(1.-self.local_weight)*float(similarities.max())
-            qi,ri=np.unravel_index(int(similarities.argmax()),similarities.shape)
-            start=float(song['starts'][ri]);end=min(song['duration'],start+10.)
-            item={'song_id':song['song_id'],'title':song['title'],'catalog_track_id':song.get('catalog_track_id'),'local_score':local,
-                            'global_score':float(similarities.max()),'match_start':start,'match_end':end,
-                            'query_match_start':qstarts[qi],'audio_url':'/audio/'+song['song_id'],
-                            'embedding_score':local,'alignment':None,'vocal_available':'vocal_embeddings' in song}
-            embedding_scores[song['song_id']]=local
-            results.append(item)
-        # Retrieve with the unchanged v3 scorer before any reference DTW/CNN work.
-        if (mode=='cascade' or neural or two_model_cnn):
+        if use_v8:
+            v8_index=self.v8_index
+            if v8_index is None or v8_index.song_count==0:
+                memmap_dir=ROOT/'.cache'/'v8_memmap'/self.corpus_source/self.checkpoint_hash[:12]
+                v8_index=ScalableTwoStageIndex(
+                    memmap_dir,dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
+                    hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
+                )
+                for song in songs_snapshot:
+                    v8_index.add_song(
+                        song['song_id'],song['embeddings'],
+                        local_embeddings=song.get('local_embeddings'),
+                        expected_local_frames=len(song['starts'])*self.local_frames,
+                    )
+                v8_index.build()
+            v8_shortlist_k=max(cascade_k,V8_SHORTLIST_K)
+            coarse_rows=v8_index.stage1_candidates_multi_shift(v8_queries,top_k_songs=None)
+            all_shifts=list(v8_queries.keys())
+
+            def _score_shortlist_row(row_item):
+                idx_row,(sid_c,best_g,best_qi,best_ri,best_sh)=row_item
+                song=songs_by_id.get(sid_c)
+                if song is None:
+                    return None
+                mm=v8_index.load_local_memmap(sid_c)
+                if mm is not None:
+                    ref_f32=np.array(mm,dtype=np.float32,copy=True)
+                    del mm
+                else:
+                    loc=song.get('local_embeddings')
+                    ref_f32=np.asarray(loc,dtype=np.float32) if loc is not None else None
+                if ref_f32 is not None:
+                    shifts_to_run=all_shifts if idx_row<40 else [best_sh if best_sh in v8_queries else all_shifts[0]]
+                    best_tuple=None
+                    for sh in shifts_to_run:
+                        qg,ql=v8_queries[sh]
+                        sc=score_v8_pair_fast(
+                            qg,ql,song['embeddings'],ref_f32,
+                            song['starts'],song['duration'],
+                            lengths=self.shingle_lengths,local_frames=self.local_frames,
+                            slope_tables=v8_index.slope_tables,
+                        )
+                        if best_tuple is None or sc[0]>best_tuple[0]:
+                            best_tuple=sc
+                    v8_sota,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk=best_tuple
+                else:
+                    v8_sota=best_g;diag_shingle=best_g;fused_diag=best_g;q85=best_g;g_max=best_g
+                    m_start=float(song['starts'][best_ri]) if best_ri<len(song['starts']) else 0.0
+                    q_chunk=best_qi
+                return (song,v8_sota,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk)
+
+            shortlist_items=list(enumerate(coarse_rows[:v8_shortlist_k]))
+            workers=min(6,max(2,os.cpu_count() or 4),max(1,len(shortlist_items)))
+            if self.device.type=='cpu' and len(shortlist_items)>4:
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    scored_shortlist=list(ex.map(_score_shortlist_row,shortlist_items))
+            else:
+                scored_shortlist=[_score_shortlist_row(it) for it in shortlist_items]
+
+            for parsed in scored_shortlist:
+                if parsed is None:
+                    continue
+                song,v8_sota,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk=parsed
+                m_end=min(song['duration'],m_start+10.)
+                item={'song_id':song['song_id'],'title':song['title'],'filename':song['path'].name,'duration':song['duration'],'catalog_track_id':song.get('catalog_track_id'),
+                      'local_score':q85,'diag_shingle_score':diag_shingle,'fused_diag_score':fused_diag,
+                      'global_score':g_max,'match_start':m_start,'match_end':m_end,
+                      'query_match_start':qstarts[q_chunk],'audio_url':'/audio/'+song['song_id'],
+                      'embedding_score':v8_sota,'alignment':None,'vocal_available':'vocal_embeddings' in song}
+                embedding_scores[song['song_id']]=v8_sota
+                results.append(item)
+
+            for sid_c,best_g,best_qi,best_ri,_ in coarse_rows[v8_shortlist_k:]:
+                song=songs_by_id.get(sid_c)
+                if song is None:
+                    continue
+                m_start=float(song['starts'][best_ri]) if best_ri<len(song['starts']) else 0.0
+                m_end=min(song['duration'],m_start+10.)
+                item={'song_id':song['song_id'],'title':song['title'],'filename':song['path'].name,'duration':song['duration'],'catalog_track_id':song.get('catalog_track_id'),
+                      'local_score':best_g,'diag_shingle_score':best_g,'fused_diag_score':best_g,
+                      'global_score':best_g,'match_start':m_start,'match_end':m_end,
+                      'query_match_start':qstarts[best_qi],'audio_url':'/audio/'+song['song_id'],
+                      'embedding_score':best_g,'alignment':None,'vocal_available':'vocal_embeddings' in song}
+                embedding_scores[song['song_id']]=best_g
+                results.append(item)
+        else:
+            for song in songs_snapshot:
+                similarities=np.clip(query@song['embeddings'].T,-1.,1.)
+                local=local_similarity_score(similarities,self.local_reduction,self.bpwr_pairs)
+                if self.is_v6:local=self.local_weight*local+(1.-self.local_weight)*float(similarities.max())
+                qi,ri=np.unravel_index(int(similarities.argmax()),similarities.shape)
+                start=float(song['starts'][ri]);end=min(song['duration'],start+10.)
+                item={'song_id':song['song_id'],'title':song['title'],'filename':song['path'].name,'duration':song['duration'],'catalog_track_id':song.get('catalog_track_id'),'local_score':local,
+                                'global_score':float(similarities.max()),'match_start':start,'match_end':end,
+                                'query_match_start':qstarts[qi],'audio_url':'/audio/'+song['song_id'],
+                                'embedding_score':local,'alignment':None,'vocal_available':'vocal_embeddings' in song}
+                embedding_scores[song['song_id']]=local
+                results.append(item)
+        # Retrieve with the first-stage scorer before any reference DTW/CNN work.
+        if (mode in {'cascade','v8_sota'} or neural or two_model_cnn):
             results.sort(key=lambda row:(-row['embedding_score'],row['song_id']))
-            results=results[:cascade_k]
+            if mode!='v8_sota':
+                results=results[:cascade_k]
             for rank,item in enumerate(results,1):item['first_stage_rank']=rank
         melody_candidates_scored=0
         cnn_cache_misses=0
         cnn_reference_seconds=cnn_score_seconds=0.
         for item in results:
             song=songs_by_id[item['song_id']]
-            if mode!='embedding' and not neural and not two_model_cnn:
+            if mode not in {'embedding','v8_sota'} and not neural and not two_model_cnn:
                 melody_candidates_scored+=1
                 if 'melody' not in song:
                     song['melody']=self.melody_cache.get(song['sha256'],lambda:self.load_wave(song['path'])[0])
@@ -506,8 +842,9 @@ class DemoEngine:
                     alignment.setdefault('source','mix_harmonic')
                     item['alignment']=alignment;item['melody_score']=alignment['score']
                     melody_scores[song['song_id']]=alignment['score']
-                    item['match_start']=min(song['duration'],alignment['start'])
-                    item['match_end']=min(song['duration'],alignment['end'])
+                    if not use_v8 or alignment['score']>=0.35:
+                        item['match_start']=min(song['duration'],alignment['start'])
+                        item['match_end']=min(song['duration'],alignment['end'])
             if neural:
                 cnn_cache_misses+=not reranker.cache_path(song).is_file()
                 reference_started=time.perf_counter()
@@ -537,7 +874,7 @@ class DemoEngine:
                 cnn_score_seconds+=time.perf_counter()-score_started
                 item.update(neural_score=score,match_start=start,
                             match_end=min(song['duration'],start+10.),query_match_start=query_start)
-            if mode!='cascade' and not neural and not two_model_cnn and 'vocal_embeddings' in song:
+            if mode not in {'cascade','v8_sota'} and not neural and not two_model_cnn and 'vocal_embeddings' in song:
                 vsim=np.clip(query@song['vocal_embeddings'].T,-1.,1.)
                 item['vocal_embedding_score']=local_similarity_score(vsim,self.local_reduction,self.bpwr_pairs)
                 if self.is_v6:item['vocal_embedding_score']=self.local_weight*item['vocal_embedding_score']+(1.-self.local_weight)*float(vsim.max())
@@ -563,20 +900,32 @@ class DemoEngine:
                 score=fusion[sid]
             elif neural or two_model_cnn:
                 score=item['neural_score']
-            elif mode=='embedding' or rerank_fallback:
+            elif mode in {'embedding','v8_sota'} or rerank_fallback:
                 score=item['embedding_score']
-            elif mode in {'melody','cascade'}:
+            elif mode=='cascade':
+                if use_v8 and 'melody_score' in item:
+                    score=0.65*item['embedding_score']+0.35*item['melody_score']
+                else:
+                    score=item.get('melody_score',-1.)
+            elif mode=='melody':
                 score=item.get('melody_score',-1.)
             else:
                 score=fusion[sid]
             item['rank_score']=score
+            if use_v8 and mode in {'embedding','v8_sota','cascade'}:
+                item['confidence_score']=float(np.clip((score-0.12)/0.63,0.15,0.99))
+            else:
+                item['confidence_score']=float(np.clip(score,0.15,0.99))
             # For clients predating branch scores, preserve local_score as backbone cosine.
             clip_seconds=min(30.,max(1.,item['match_end']-item['match_start']))
             item['excerpt_url']=f'/clip/{sid}?start={item["match_start"]:.3f}&duration={clip_seconds:.3f}'
         results.sort(key=lambda row:(-row['rank_score'],row['song_id']))
         return {'results':results if top_k is None else results[:top_k],'library_size':len(songs_snapshot),'corpus_source':self.corpus_source,'query_seconds':round(duration,3),
                 'search_mode':mode,'active_branches':list(branches) if mode=='hybrid' else
-                    ['embedding']+(['melody'] if melody_scores else []) if mode=='cascade' else ['embedding','cnn_stage5'] if two_model_cnn else ['embedding',mode] if neural else [mode],
+                    ['v8_diag_shingle']+(['melody'] if melody_scores else []) if (mode=='cascade' and use_v8) else
+                    ['embedding']+(['melody'] if melody_scores else []) if mode=='cascade' else
+                    ['v8_diag_shingle','v8_tta'] if (mode in {'embedding','v8_sota'} and use_v8) else
+                    ['embedding','cnn_stage5'] if two_model_cnn else ['embedding',mode] if neural else [mode],
                 'candidates_scored':len(results),
                 'embedding_candidates_scored':len(embedding_scores),
                 'melody_candidates_scored':melody_candidates_scored,
@@ -584,7 +933,7 @@ class DemoEngine:
                 'cnn_cache_misses':cnn_cache_misses,
                 'cnn_reference_seconds':round(cnn_reference_seconds,3),
                 'cnn_score_seconds':round(cnn_score_seconds,3),
-                'shortlist_size':len(results) if (mode=='cascade' or neural or two_model_cnn) else None,
+                'shortlist_size':len(results) if (mode in {'cascade','v8_sota'} or neural or two_model_cnn) else None,
                 'cascade_k':cascade_k if (mode=='cascade' or neural or two_model_cnn) else None,
                 'rerank_fallback':rerank_fallback,
                 'local_reduction':self.local_reduction,

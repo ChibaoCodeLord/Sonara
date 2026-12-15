@@ -86,8 +86,8 @@ const qbhModelSchema = new Schema({
     type: [String],
     default: ['embedding', 'cascade', 'hybrid', 'melody'],
   },
-  default_search_mode: { type: String, default: 'cascade' },
-  default_cascade_k: { type: Number, default: 20 },
+  default_search_mode: { type: String, default: 'v8_sota' },
+  default_cascade_k: { type: Number, default: 200 },
   metrics: {
     top1_accuracy: { type: Number, default: 88.4 },
     top5_accuracy: { type: Number, default: 96.1 },
@@ -104,10 +104,10 @@ export const QbhModel = mongoose.model('QbhModel', qbhModelSchema, 'qbh_models')
 
 const humSystemConfigSchema = new Schema({
   _id: { type: String, default: 'default' },
-  active_model_code: { type: String, default: 'qbh_final_v6_2_best.pth' },
+  active_model_code: { type: String, default: 'qbh_final_v8_finetune_best.pth' },
   active_corpus: { type: String, enum: ['catalog', 'demo_library'], default: 'demo_library' },
-  default_search_mode: { type: String, default: 'cascade' },
-  default_cascade_k: { type: Number, default: 20 },
+  default_search_mode: { type: String, default: 'v8_sota' },
+  default_cascade_k: { type: Number, default: 200 },
   default_query_options: {
     trim_silence: { type: Boolean, default: false },
     bandpass: { type: Boolean, default: false },
