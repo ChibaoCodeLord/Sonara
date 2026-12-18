@@ -40,17 +40,22 @@ export async function getProfile(userId){
 }
 export async function refresh(body={}){
   const token=text(body.refresh_token,'refresh_token',{min:64,max:64});if(!/^[a-f0-9]{64}$/.test(token))throw new ApiError(401,'Refresh token không hợp lệ.');
-  const old=await UserSession.findOne({refresh_token_hash:digest(token)});
+  const tokenHash=digest(token);
+  const old=await UserSession.findOne({refresh_token_hash:tokenHash});
   if(!old||old.expires_at<=new Date())throw new ApiError(401,'Refresh token không hợp lệ hoặc đã hết hạn.');
   if(old.revoked_at){await UserSession.updateMany({user_id:old.user_id,family_id:old.family_id,revoked_at:null},{$set:{revoked_at:new Date()}});throw new ApiError(401,'Phiên đã bị thu hồi. Hãy đăng nhập lại.');}
   const user=await User.findById(old.user_id).select('+token_version');if(!user)throw new ApiError(401,'Tài khoản không còn tồn tại.');assertActive(user);
-  const rotated=await transact(async session=>{
-    const claimed=await UserSession.findOneAndUpdate({_id:old._id,revoked_at:null,expires_at:{$gt:new Date()}},{$set:{revoked_at:new Date()}},{new:true,session});
-    if(!claimed)return null;
-    return issueSession(user,{device_id:old.device_id,device_name:old.device_name},session,old.family_id);
-  });
-  if(!rotated){await UserSession.updateMany({user_id:old.user_id,family_id:old.family_id,revoked_at:null},{$set:{revoked_at:new Date()}});throw new ApiError(401,'Refresh token đã được sử dụng. Hãy đăng nhập lại.');}
-  return rotated;
+  // Rotate refresh_token_hash in place on the existing session ID so other open tabs keep a valid sid.
+  const nextRefresh=randomBytes(32).toString('hex');
+  const updated=await UserSession.findOneAndUpdate(
+    {_id:old._id,refresh_token_hash:tokenHash,revoked_at:null,expires_at:{$gt:new Date()}},
+    {$set:{refresh_token_hash:digest(nextRefresh),expires_at:new Date(Date.now()+ENV.REFRESH_TOKEN_DAYS*86400000)}},
+    {new:true},
+  );
+  if(!updated){await UserSession.updateMany({user_id:old.user_id,family_id:old.family_id,revoked_at:null},{$set:{revoked_at:new Date()}});throw new ApiError(401,'Refresh token đã được sử dụng. Hãy đăng nhập lại.');}
+  const access=jwt.sign({id:String(user._id),sid:String(old._id),version:user.token_version||0},ENV.JWT_SECRET,{algorithm:'HS256',expiresIn:ENV.JWT_EXPIRES_IN});
+  const decoded=jwt.decode(access);
+  return {user:userDTO(user),token:access,refresh_token:nextRefresh,expires_in:decoded.exp-decoded.iat,token_type:'Bearer'};
 }
 export async function logout(userId,sessionId){await UserSession.updateOne({_id:sessionId,user_id:userId,revoked_at:null},{$set:{revoked_at:new Date()}});}
 export async function updateProfile(userId,body={}){

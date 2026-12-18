@@ -374,7 +374,7 @@ export async function ensureQbhSetup(options = {}) {
       active_model_code: defaultModel?.code || BUILTIN_MODEL_SPECS[0].code,
       default_search_mode: defaultModel?.default_search_mode || 'v8_sota',
       default_cascade_k: defaultModel?.default_cascade_k || 200,
-      default_query_options: { trim_silence: false, bandpass: false, noise_reduction: 0 },
+      default_query_options: { trim_silence: true, bandpass: true, noise_reduction: 0.4 },
     })).toObject();
   } else {
     const configPatch = {};
@@ -778,14 +778,63 @@ export async function getLibraryPool(query = {}) {
   const source = choice(query.source || 'catalog', 'source', ['catalog', 'demo_library']);
   const status = choice(query.status || 'all', 'status', ['all', 'indexed', 'unindexed']);
   const search = String(query.q || '').trim().toLowerCase();
+  const catalogFilter = String(query.catalog_source || '').trim().toLowerCase();
+  const genreFilter = String(query.genre || '').trim().toLowerCase();
+  const modelFilter = String(query.model || '').trim().toLowerCase();
+  const sortOrder = choice(query.sort || 'seq_asc', 'sort', ['seq_asc', 'seq_desc', 'title_asc', 'duration_desc', 'indexed_desc']);
   const limit = Math.max(10, Math.min(200, Number(query.limit) || 50));
   const jumpSeq = Number(query.jump_seq) || 0;
   let page = Math.max(1, Number(query.page) || 1);
 
+  const applySortAndFilter = (allRows) => {
+    const sourcesFacet = Array.from(new Set(allRows.map(r => r.source).filter(Boolean))).sort();
+    const genresFacet = Array.from(new Set(allRows.map(r => r.genre).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
+    const modelsFacet = Array.from(new Set(allRows.map(r => r.qbh_model_code).filter(Boolean))).sort();
+
+    let filtered = allRows;
+    if (status === 'indexed') filtered = filtered.filter(r => r.qbh_indexed);
+    if (status === 'unindexed') filtered = filtered.filter(r => !r.qbh_indexed);
+    if (catalogFilter) filtered = filtered.filter(r => String(r.source || '').toLowerCase() === catalogFilter);
+    if (genreFilter) filtered = filtered.filter(r => String(r.genre || '').toLowerCase() === genreFilter);
+    if (modelFilter) filtered = filtered.filter(r => String(r.qbh_model_code || '').toLowerCase() === modelFilter);
+    if (search) {
+      filtered = filtered.filter(r =>
+        `${r.seq} #${r.seq} ${r.title} ${r.artist} ${r.source} ${r.genre || ''} ${r.qbh_model_code || ''} ${r.filename || ''}`
+          .toLowerCase()
+          .includes(search)
+      );
+    }
+
+    if (sortOrder === 'seq_desc') {
+      filtered = [...filtered].sort((a, b) => b.seq - a.seq);
+    } else if (sortOrder === 'title_asc') {
+      filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title, 'vi'));
+    } else if (sortOrder === 'duration_desc') {
+      filtered = [...filtered].sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+    } else if (sortOrder === 'indexed_desc') {
+      filtered = [...filtered].sort((a, b) => (new Date(b.qbh_indexed_at || 0).getTime()) - (new Date(a.qbh_indexed_at || 0).getTime()) || a.seq - b.seq);
+    }
+
+    if (jumpSeq > 0) {
+      const idx = filtered.findIndex(r => r.seq >= jumpSeq);
+      if (idx >= 0) page = Math.floor(idx / limit) + 1;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
+    page = Math.min(page, totalPages);
+    const items = filtered.slice((page - 1) * limit, page * limit);
+    return {
+      items,
+      filteredTotal: filtered.length,
+      totalPages,
+      facets: { sources: sourcesFacet, genres: genresFacet, models: modelsFacet },
+    };
+  };
+
   if (source === 'demo_library') {
     const [files, syncedTracks, engineState] = await Promise.all([
       listDemoLibraryFiles(),
-      Track.find({ deleted_at: null, qbh_source_file: { $ne: '' }, source_key: /^demo_library:/ }).select('title qbh_source_file qbh_indexed qbh_model_code qbh_indexed_at').lean(),
+      Track.find({ deleted_at: null, qbh_source_file: { $ne: '' }, source_key: /^demo_library:/ }).select('title genre qbh_source_file qbh_indexed qbh_model_code qbh_indexed_at').lean(),
       qbhFetch('/api/state', {}, 2500),
     ]);
 
@@ -811,51 +860,43 @@ export async function getLibraryPool(query = {}) {
         filename: f.filename,
         title: f.title,
         artist: f.title.includes(' - ') ? f.title.split(' - ')[0] : 'Demo Library',
-        source: 'demo_library',
+        source: f.ext || 'MP3',
+        source_group: 'demo_library',
+        genre: dbTrack?.genre || '',
         ext: f.ext,
         size_bytes: f.size_bytes,
         duration_ms: engineSong ? Math.round((engineSong.duration || 0) * 1000) : 0,
+        has_audio: true,
         qbh_indexed: isIndexed,
         in_catalog: Boolean(dbTrack),
         qbh_model_code: dbTrack?.qbh_model_code || (engineSong ? engineState.data?.model?.checkpoint || '' : ''),
         qbh_indexed_at: dbTrack?.qbh_indexed_at || null,
-        audio_url: `/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`,
+        audio_url: signHumAudioUrl(`/api/v1/admin/hum/demo-audio/${encodeURIComponent(f.filename)}`, `demo:${f.filename}`),
         engine_song_id: engineSong?.song_id || null,
       };
     });
 
-    let filtered = allRows;
-    if (status === 'indexed') filtered = filtered.filter(r => r.qbh_indexed);
-    if (status === 'unindexed') filtered = filtered.filter(r => !r.qbh_indexed);
-    if (search) filtered = filtered.filter(r => `${r.seq} ${r.title} ${r.filename}`.toLowerCase().includes(search));
-
-    if (jumpSeq > 0) {
-      const idx = filtered.findIndex(r => r.seq >= jumpSeq);
-      if (idx >= 0) page = Math.floor(idx / limit) + 1;
-    }
-
-    const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
-    page = Math.min(page, totalPages);
-    const items = filtered.slice((page - 1) * limit, page * limit);
+    const { items, filteredTotal, totalPages, facets } = applySortAndFilter(allRows);
 
     return {
       source,
       items,
+      facets,
       summary: {
         total_all: allRows.length,
         total_indexed: indexedTotal,
         total_unindexed: allRows.length - indexedTotal,
         next_unindexed_seq: firstUnindexedSeq || (allRows.length + 1),
-        filtered_total: filtered.length,
+        filtered_total: filteredTotal,
       },
-      pagination: { page, limit, total: filtered.length, totalPages },
+      pagination: { page, limit, total: filteredTotal, totalPages },
     };
   }
 
   // MongoDB Catalog source with deterministic sequence numbering (#1, #2, ..., #300, #301, #302...)
   const allTracks = await Track.find({ deleted_at: null })
     .sort({ _id: 1 })
-    .select('title artist catalog_source catalog_metadata duration_ms qbh_indexed qbh_indexed_at qbh_model_code audio_url preview_url cover_url review_status status')
+    .select('title artist genre catalog_source catalog_metadata duration_ms qbh_indexed qbh_indexed_at qbh_model_code audio_url preview_url cover_url review_status status')
     .lean();
 
   let indexedTotal = 0;
@@ -872,10 +913,13 @@ export async function getLibraryPool(query = {}) {
       id: String(t._id),
       title: t.title,
       artist: artists,
+      genre: t.genre || '',
       source: t.catalog_source || 'local',
+      source_group: 'catalog',
       cover_url: t.cover_url || '/images/catalog-placeholder.svg',
       duration_ms: t.duration_ms || 0,
       has_audio: Boolean(t.audio_url || t.preview_url),
+      audio_url: t.audio_url || t.preview_url || '',
       qbh_indexed: isIndexed,
       qbh_model_code: t.qbh_model_code || '',
       qbh_indexed_at: t.qbh_indexed_at || null,
@@ -883,31 +927,20 @@ export async function getLibraryPool(query = {}) {
     };
   });
 
-  let filtered = allRows;
-  if (status === 'indexed') filtered = filtered.filter(r => r.qbh_indexed);
-  if (status === 'unindexed') filtered = filtered.filter(r => !r.qbh_indexed);
-  if (search) filtered = filtered.filter(r => `${r.seq} ${r.title} ${r.artist} ${r.source}`.toLowerCase().includes(search));
-
-  if (jumpSeq > 0) {
-    const idx = filtered.findIndex(r => r.seq >= jumpSeq);
-    if (idx >= 0) page = Math.floor(idx / limit) + 1;
-  }
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
-  page = Math.min(page, totalPages);
-  const items = filtered.slice((page - 1) * limit, page * limit);
+  const { items, filteredTotal, totalPages, facets } = applySortAndFilter(allRows);
 
   return {
     source,
     items,
+    facets,
     summary: {
       total_all: allRows.length,
       total_indexed: indexedTotal,
       total_unindexed: allRows.length - indexedTotal,
       next_unindexed_seq: firstUnindexedSeq || (allRows.length + 1),
-      filtered_total: filtered.length,
+      filtered_total: filteredTotal,
     },
-    pagination: { page, limit, total: filtered.length, totalPages },
+    pagination: { page, limit, total: filteredTotal, totalPages },
   };
 }
 

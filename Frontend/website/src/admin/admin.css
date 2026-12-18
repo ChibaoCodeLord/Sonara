@@ -2056,6 +2056,14 @@
   background: #E5383B;
   color: #ffffff;
 }
+.ad-hum-pool-table .ad-hum-check-col {
+  width: 48px;
+  padding-left: 14px;
+  padding-right: 10px;
+  text-align: center;
+  text-overflow: clip;
+  overflow: visible;
+}
 .ad-hum-row-actions {
   display: inline-flex;
   gap: 6px;
@@ -2141,4 +2149,94 @@
   .ad-hum-mini-specs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.ad-hum-play-btn {
+  min-width: 34px;
+  padding: 0 10px !important;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ad-hum-play-btn.is-playing {
+  background: #E5383B !important;
+  border-color: #E5383B !important;
+  color: #ffffff !important;
+}
+.ad-table tr.is-playing-row td {
+  background: rgba(229, 56, 59, 0.1);
+}
+.ad-hum-preview-bar {
+  margin: 0 20px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(229, 56, 59, 0.42);
+  background: rgb(var(--bg-field) / 0.72);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ad-hum-preview-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+  flex: 1 1 240px;
+}
+.ad-hum-preview-info img {
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.ad-hum-preview-info strong {
+  display: block;
+  font-size: 13px;
+  color: rgb(var(--text-primary));
+}
+.ad-hum-preview-info small {
+  color: rgb(var(--text-muted));
+  font-size: 11px;
+}
+.ad-hum-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 2 1 360px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.ad-hum-preview-controls audio {
+  height: 36px;
+  min-width: 260px;
+  flex: 1 1 280px;
+  max-width: 440px;
+}
+.ad-hum-close-preview {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--border));
+  background: rgb(var(--bg-surface));
+  color: rgb(var(--text-secondary));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.ad-hum-close-preview:hover {
+  border-color: rgba(229, 56, 59, 0.55);
+  color: #E5383B;
+}
+.ad-hum-preview-err {
+  width: 100%;
+  font-size: 12px;
+  color: #FF6B7A;
+}
+.ad-light .ad-hum-preview-err {
+  color: #B42336;
 }

@@ -18,10 +18,10 @@ import torch.nn.functional as F
 import soundfile as sf
 import librosa
 from model_definitions import Model, AudioPreprocessor, CQTExtractor
-from melody import MelodyCache, align_melody, reciprocal_rank_fusion
+from melody import F0ContourCache, MelodyCache, _subsequence_path, align_melody, extract_yin_f0, reciprocal_rank_fusion, score_f0_contour_sdtw
 from query_processing import process_query
 from feedback import FeedbackStore
-from scalable_index_v8 import ScalableTwoStageIndex, score_v8_batch_torch, score_v8_pair_fast, score_v8_pair_torch
+from scalable_index_v8 import ScalableTwoStageIndex, build_diag_slope_tables, score_v8_batch_torch, score_v8_pair_fast, score_v8_pair_torch
 
 ROOT=Path(__file__).resolve().parent
 AUDIO_EXTENSIONS={'.mp3','.wav','.flac','.ogg','.m4a'}
@@ -35,19 +35,19 @@ NEURAL_RRF_K=10.
 CASCADE_CANDIDATES=20
 V8_SHORTLIST_K=200
 V8_HNSW_SONG_THRESHOLD=1000
-V8_STAGE2_MULTISHIFT_TOP=15
+V8_STAGE2_MULTISHIFT_TOP=10
 
 
-def resolve_v8_shortlist_k(cascade_k, num_songs):
+def resolve_v8_shortlist_k(cascade_k, num_songs, is_cuda=False, has_vocal=False):
     """Respect Admin-selected K; otherwise pick an optimal K for the gallery size."""
     n = max(1, int(num_songs))
     if cascade_k is not None:
         return max(1, min(int(cascade_k), n))
     if n <= 500:
-        return min(n, 120)
+        return min(n, 100 if has_vocal else 120)
     if n < 3000:
-        return min(n, 100)
-    return min(n, 150)
+        return min(n, 120 if (is_cuda and has_vocal) else 150 if is_cuda else 100)
+    return min(n, 120 if has_vocal else 150)
 EXPECTED_PREPROCESSING={'version':'coverhunter_official_log_v2_chunk_mask','sample_rate':16000,
     'chunk_seconds':10.0,'hop_seconds':3.0,'n_bins':96,'hop_size':.04,
     'mean_size':3,'target_frames':83,'floor_db':None,'magnitude_eps':1e-9}
@@ -236,6 +236,8 @@ class DemoEngine:
         self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':0,'total':0,'current':'','error':None}
         self.stem_root=Path(stem_root) if stem_root else ROOT/'stems'
         self.melody_cache=MelodyCache(ROOT/'.cache/melody')
+        self.f0_cache=F0ContourCache(ROOT/'.cache/f0_v1')
+        _subsequence_path(np.ones((5,10),dtype=np.float32)*0.5,0.05)
         self.feedback=FeedbackStore(feedback_root if feedback_root is not None else ROOT/'feedback')
         if checkpoint is None:
             preferred=next((ROOT/name for name in (
@@ -796,7 +798,10 @@ class DemoEngine:
             neural_query=reranker.encode(y,3.)
             query,qstarts=neural_query[2].numpy(),neural_query[3].tolist()
         elif use_v8:
-            v8_queries,qstarts=self.extract_v8(y,self.test_pitch_shifts)
+            eff_shifts=self.test_pitch_shifts
+            if duration<8.5 and tuple(self.test_pitch_shifts)==(-1,0,1):
+                eff_shifts=(-2,-1,0,1,2)
+            v8_queries,qstarts=self.extract_v8(y,eff_shifts)
             query=v8_queries[0][0] if 0 in v8_queries else next(iter(v8_queries.values()))[0]
         else:
             query,qstarts=self.extract(y)
@@ -829,9 +834,14 @@ class DemoEngine:
                 v8_index.build()
             v8_vocal_index=self.v8_vocal_index
             has_v8_vocal=bool(v8_vocal_index is not None and v8_vocal_index.song_count>0)
-            v8_shortlist_k=resolve_v8_shortlist_k(requested_cascade_k if mode=='v8_sota' else cascade_k, len(songs_snapshot))
+            v8_shortlist_k=resolve_v8_shortlist_k(
+                requested_cascade_k if mode=='v8_sota' else cascade_k,
+                len(songs_snapshot),
+                is_cuda=(self.device.type == 'cuda'),
+                has_vocal=has_v8_vocal,
+            )
             csls_alpha=0.30 if len(songs_snapshot)<=1000 else 0.0
-            blend_min=0.15
+            blend_min=0.35
             coarse_mix=v8_index.stage1_candidates_multi_shift(v8_queries,top_k_songs=None,hub_alpha=csls_alpha)
             vocal_rows_by_id={}
             if has_v8_vocal:
@@ -849,6 +859,35 @@ class DemoEngine:
             all_shifts=list(v8_queries.keys())
             use_cuda_stage2=self.device.type=='cuda'
             shortlist_rows=[row for row in coarse_rows[:v8_shortlist_k] if row[0] in songs_by_id]
+
+            # Duration-adaptive Stage 2 shaping:
+            # - Short (< 9.5s): strip trailing zero-pad silence frames and switch to (4, 8) shingles if < 28 valid frames.
+            # - Long (> 18s / > 4 chunks): focus Stage 2 on the best contiguous 4-chunk window from Stage 1 votes.
+            eff_shingle_lengths=self.shingle_lengths
+            eff_slope_tables=v8_index.slope_tables
+            q_chunk_offset=0
+            num_base_chunks=len(query)
+            if duration<9.5 and num_base_chunks==1:
+                valid_q_frames=max(10,min(self.local_frames,int(round((duration/10.0)*self.local_frames))))
+                v8_stage2_queries={sh:(qg,ql[:valid_q_frames]) for sh,(qg,ql) in v8_queries.items()}
+                if valid_q_frames<28:
+                    eff_shingle_lengths=(4,8)
+                    eff_slope_tables=build_diag_slope_tables(eff_shingle_lengths)
+            elif num_base_chunks>4:
+                max_win=4
+                votes=np.zeros(num_base_chunks,dtype=np.float32)
+                for rank_w,row_v in enumerate(coarse_rows[:min(25,len(coarse_rows))]):
+                    qi_v=int(row_v[2])
+                    if 0<=qi_v<num_base_chunks:
+                        votes[qi_v]+=max(0.1,float(row_v[1]))/(1.0+0.15*rank_w)
+                best_lo=max(0,min(num_base_chunks-max_win,int(np.argmax([votes[i:i+max_win].sum() for i in range(num_base_chunks-max_win+1)]))))
+                q_chunk_offset=best_lo
+                f0=best_lo*self.local_frames
+                f1=(best_lo+max_win)*self.local_frames
+                v8_stage2_queries={sh:(qg[best_lo:best_lo+max_win],ql[f0:f1]) for sh,(qg,ql) in v8_queries.items()}
+            else:
+                v8_stage2_queries=v8_queries
+
             active_branches=[('mix',v8_index,'embeddings','local_embeddings','starts',5)]
             if has_v8_vocal and v8_vocal_index is not None:
                 active_branches.append(('vocal',v8_vocal_index,'vocal_embeddings','vocal_local_embeddings','vocal_starts',6))
@@ -860,20 +899,23 @@ class DemoEngine:
                         torch.from_numpy(np.asarray(qg,dtype=np.float16)).to(self.device),
                         torch.from_numpy(np.asarray(ql,dtype=np.float16)).to(self.device),
                     )
-                    for sh,(qg,ql) in v8_queries.items()
+                    for sh,(qg,ql) in v8_stage2_queries.items()
                 }
                 for bname,idx_obj,emb_key,loc_key,starts_key,row_idx in active_branches:
+                    branch_sids=[]
                     by_sh={sh:[] for sh in all_shifts}
                     for idx_r,row_t in enumerate(shortlist_rows):
                         sid_c=row_t[0]
                         song=songs_by_id[sid_c]
                         if emb_key not in song:
                             continue
+                        branch_sids.append(sid_c)
                         br=row_t[row_idx]
                         b_sh=br[4] if br is not None else all_shifts[0]
                         shs=all_shifts if idx_r<V8_STAGE2_MULTISHIFT_TOP else [b_sh if b_sh in v8_queries_gpu else all_shifts[0]]
                         for sh in shs:
                             by_sh[sh].append(sid_c)
+                    pairs_by_sid=idx_obj.load_cuda_batch(branch_sids,self.device,songs_by_id,emb_key=emb_key,loc_key=loc_key)
                     b_map=branch_results[bname]
                     for sh,sids in by_sh.items():
                         if not sids:
@@ -882,18 +924,18 @@ class DemoEngine:
                         batch_cands=[]
                         valid_sids=[]
                         for sid_c in sids:
-                            song=songs_by_id[sid_c]
-                            pair=idx_obj.load_cuda_pair(sid_c,self.device,song[emb_key],song.get(loc_key))
+                            pair=pairs_by_sid.get(sid_c)
                             if pair is None:
                                 continue
+                            song=songs_by_id[sid_c]
                             batch_cands.append((pair[0],pair[1],song[starts_key],song['duration']))
                             valid_sids.append(sid_c)
                         if not batch_cands:
                             continue
                         scs=score_v8_batch_torch(
                             qg_t,ql_t,batch_cands,
-                            lengths=self.shingle_lengths,local_frames=self.local_frames,
-                            slope_tables=idx_obj.slope_tables,
+                            lengths=eff_shingle_lengths,local_frames=self.local_frames,
+                            slope_tables=eff_slope_tables,
                         )
                         hub=csls_alpha if csls_alpha else 0.0
                         for sid_c,sc in zip(valid_sids,scs):
@@ -914,15 +956,15 @@ class DemoEngine:
                     if ref_arr is None:
                         return None
                     b_sh=branch_row[4] if branch_row is not None else all_shifts[0]
-                    shifts_to_run=all_shifts if idx_row<V8_STAGE2_MULTISHIFT_TOP else [b_sh if b_sh in v8_queries else all_shifts[0]]
+                    shifts_to_run=all_shifts if idx_row<V8_STAGE2_MULTISHIFT_TOP else [b_sh if b_sh in v8_stage2_queries else all_shifts[0]]
                     best_tuple=None
                     for sh in shifts_to_run:
-                        q_g,q_l=v8_queries[sh]
+                        q_g,q_l=v8_stage2_queries[sh]
                         sc=score_v8_pair_fast(
                             q_g,q_l,g_emb,ref_arr,
                             starts_arr,duration_val,
-                            lengths=self.shingle_lengths,local_frames=self.local_frames,
-                            slope_tables=idx_obj.slope_tables,
+                            lengths=eff_shingle_lengths,local_frames=self.local_frames,
+                            slope_tables=eff_slope_tables,
                         )
                         if best_tuple is None or sc[0]>best_tuple[0]:
                             best_tuple=sc
@@ -956,6 +998,13 @@ class DemoEngine:
 
             mix_map=branch_results['mix']
             voc_map=branch_results.get('vocal',{})
+            if mix_map and voc_map:
+                _m_vals=[v[0] for v in mix_map.values()]
+                _v_vals=[v[0] for v in voc_map.values()]
+                _m_mu,_m_sd=float(np.mean(_m_vals)),float(np.std(_m_vals))+1e-6
+                _v_mu,_v_sd=float(np.mean(_v_vals)),float(np.std(_v_vals))+1e-6
+            else:
+                _m_mu=_v_mu=0.0;_m_sd=_v_sd=1.0
             scored_shortlist=[]
             for sid_c,best_g,best_qi,best_ri,_,_,_ in shortlist_rows:
                 song=songs_by_id[sid_c]
@@ -964,17 +1013,23 @@ class DemoEngine:
                 if m_res is not None and v_res is not None:
                     m_adj,m_tup=m_res; v_adj,v_tup=v_res
                     hi_tup=m_tup if m_adj>=v_adj else v_tup
-                    v8_sota=(1.0-blend_min)*max(m_adj,v_adj)+blend_min*min(m_adj,v_adj)
+                    _zm=(m_adj-_m_mu)/_m_sd
+                    _zv=(v_adj-_v_mu)/_v_sd
+                    _w_min=0.20 if (max(_zm,_zv)>=2.0 and min(_zm,_zv)<=0.0) else blend_min
+                    v8_sota=(1.0-_w_min)*max(m_adj,v_adj)+_w_min*min(m_adj,v_adj)
                     _,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk=hi_tup
+                    v8_offset_applied=q_chunk_offset
                 elif m_res is not None or v_res is not None:
                     adj,tup=m_res if m_res is not None else v_res
                     v8_sota=adj
                     _,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk=tup
+                    v8_offset_applied=q_chunk_offset
                 else:
                     v8_sota=best_g;diag_shingle=best_g;fused_diag=best_g;q85=best_g;g_max=best_g
                     m_start=float(song['starts'][best_ri]) if best_ri<len(song['starts']) else 0.0
                     q_chunk=best_qi
-                scored_shortlist.append((song,v8_sota,diag_shingle,fused_diag,q85,g_max,m_start,q_chunk))
+                    v8_offset_applied=0
+                scored_shortlist.append((song,v8_sota,diag_shingle,fused_diag,q85,g_max,m_start,min(len(qstarts)-1,q_chunk+v8_offset_applied)))
 
             for parsed in scored_shortlist:
                 if parsed is None:
@@ -1021,6 +1076,29 @@ class DemoEngine:
             if mode!='v8_sota':
                 results=results[:cascade_k]
             for rank,item in enumerate(results,1):item['first_stage_rank']=rank
+        f0_reranked=False
+        if use_v8 and mode=='v8_sota' and results:
+            try:
+                q_f0_m,q_f0_v=extract_yin_f0(y,device=self.device)
+                if float(q_f0_v.mean())>=0.25:
+                    for item in results[:10]:
+                        song=songs_by_id[item['song_id']]
+                        sha=song['sha256']
+                        def _load_f0_wav(s=song,sh=sha):
+                            stem_p=self.stem_root/sh/'vocals.wav'
+                            if stem_p.is_file():
+                                return sf.read(stem_p,dtype='float32')[0]
+                            return self.load_wave(s['path'])[0]
+                        r_f0_m,r_f0_v=self.f0_cache.get(sha,_load_f0_wav,device=self.device)
+                        f0_sc=score_f0_contour_sdtw(q_f0_m,q_f0_v,r_f0_m,r_f0_v,max_q=48,warp_penalty=0.05)
+                        item['f0_score']=round(f0_sc,4)
+                        if f0_sc>0.55:
+                            item['embedding_score']=float(item['embedding_score'])+0.12*(f0_sc-0.55)
+                            f0_reranked=True
+                    if f0_reranked:
+                        results.sort(key=lambda row:(-row['embedding_score'],row['song_id']))
+            except Exception:
+                pass
         melody_candidates_scored=0
         cnn_cache_misses=0
         cnn_reference_seconds=cnn_score_seconds=0.
@@ -1121,7 +1199,7 @@ class DemoEngine:
                 'search_mode':mode,'active_branches':list(branches) if mode=='hybrid' else
                     ['v8_diag_shingle']+(['melody'] if melody_scores else []) if (mode=='cascade' and use_v8) else
                     ['embedding']+(['melody'] if melody_scores else []) if mode=='cascade' else
-                    ['v8_diag_shingle','v8_tta']+(['vocal'] if has_v8_vocal else []) if (mode in {'embedding','v8_sota'} and use_v8) else
+                    ['v8_diag_shingle','v8_tta']+(['vocal'] if has_v8_vocal else [])+(['f0_sdtw'] if f0_reranked else []) if (mode in {'embedding','v8_sota'} and use_v8) else
                     ['embedding','cnn_stage5'] if two_model_cnn else ['embedding',mode] if neural else [mode],
                 'candidates_scored':len(results),
                 'embedding_candidates_scored':len(embedding_scores),

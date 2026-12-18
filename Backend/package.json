@@ -15,7 +15,8 @@
     "admin:create": "node scripts/create-admin.mjs",
     "seed:roles": "node scripts/seed-all-roles.mjs",
     "catalog:cloudinary": "node scripts/import-cloudinary-catalog.mjs",
-    "test": "node --check src/server.js src/app.js src/mediaServer.js"
+    "test": "node --check src/server.js src/app.js src/mediaServer.js",
+    "test:api": "node ../scripts/test-api.mjs"
   },
   "keywords": [
     "nodejs",

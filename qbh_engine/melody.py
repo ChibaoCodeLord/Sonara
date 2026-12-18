@@ -187,3 +187,107 @@ def reciprocal_rank_fusion(branches, weights=None, k=10.):
         for rank,(song,_) in enumerate(sorted(scores.items(),key=lambda x:(-x[1],x[0])),1):
             output[song]=output.get(song,0.)+weights.get(name,1.)/(k+rank)
     return output
+
+
+def extract_yin_f0(y_np, sr=16000, frame_len=2048, hop_len=1600, fmin=65.0, fmax=900.0, device='cpu'):
+    """Fast PyTorch FFT-accelerated YIN F0 contour extractor returning (midi_float32, voiced_bool)."""
+    import torch
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    yt = torch.from_numpy(np.asarray(y_np, dtype=np.float32)).to(dev)
+    if yt.numel() < frame_len:
+        yt = torch.nn.functional.pad(yt, (0, frame_len - yt.numel()))
+    frames = yt.unfold(0, frame_len, hop_len)
+    half_w = frame_len // 2
+    x0 = frames[:, :half_w]
+    f_frames = torch.fft.rfft(frames, n=2 * frame_len, dim=-1)
+    f_x0 = torch.fft.rfft(x0, n=2 * frame_len, dim=-1)
+    acf = torch.fft.irfft(f_frames * f_x0.conj(), n=2 * frame_len, dim=-1)[:, :half_w]
+    sq = frames * frames
+    csum = torch.cat([torch.zeros((frames.shape[0], 1), device=dev), torch.cumsum(sq, dim=-1)], dim=-1)
+    e0 = csum[:, half_w:half_w + 1]
+    e_tau = csum[:, half_w:2 * half_w] - csum[:, :half_w]
+    diff = (e0 + e_tau - 2.0 * acf).clamp(min=0.0)
+    tau_min = max(1, int(sr / fmax))
+    tau_max = min(half_w - 1, int(sr / fmin))
+    cum = torch.cumsum(diff[:, 1:tau_max + 1], dim=-1).clamp(min=1e-9)
+    lags = torch.arange(1, tau_max + 1, device=dev, dtype=diff.dtype)
+    cmndf = diff[:, 1:tau_max + 1] * lags / cum
+    cmndf_sub = cmndf[:, tau_min - 1:]
+    min_val, min_idx = cmndf_sub.min(dim=-1)
+    best_tau = (min_idx + tau_min).float()
+    rms = frames.pow(2).mean(dim=-1).sqrt()
+    voiced = (min_val < 0.35) & (rms > 0.005)
+    f0 = torch.where(voiced, sr / best_tau, torch.zeros_like(best_tau))
+    f0_np = f0.cpu().numpy()
+    v_np = f0_np > 0
+    midi = np.zeros_like(f0_np, dtype=np.float32)
+    midi[v_np] = 69.0 + 12.0 * np.log2(f0_np[v_np] / 440.0)
+    return midi, v_np
+
+
+def score_f0_contour_sdtw(q_m, q_v, r_m, r_v, max_q=48, warp_penalty=0.05):
+    """Transposition-invariant (+-12 semitones) F0 subsequence DTW similarity in [0, 1]."""
+    if int(q_v.sum()) < 5 or int(r_v.sum()) < 10:
+        return 0.0
+    v_idx = np.where(q_v)[0]
+    q_m = q_m[v_idx[0]:v_idx[-1] + 1]
+    q_v = q_v[v_idx[0]:v_idx[-1] + 1]
+    stride = max(1, int(np.ceil(len(q_m) / max_q)))
+    q = q_m[::stride]
+    qv = q_v[::stride]
+    r = r_m[::stride]
+    rv = r_v[::stride]
+    if len(q) < 4 or len(r) < max(4, len(q) // 2):
+        return 0.0
+    best_dist = 999.0
+    best_sh = 0
+    for shift in range(-12, 13, 2):
+        diff = np.abs((q[:, None] + shift) - r[None, :]) / 2.5
+        cost = np.minimum(1.0, diff).astype(np.float32)
+        if not qv.all():
+            cost[~qv, :] = 0.40
+        if not rv.all():
+            cost[:, ~rv] = 0.85
+        dist, _, _ = _subsequence_path(cost, warp_penalty)
+        if dist < best_dist:
+            best_dist, best_sh = dist, shift
+    for shift in (best_sh - 1, best_sh + 1):
+        if -12 <= shift <= 12:
+            diff = np.abs((q[:, None] + shift) - r[None, :]) / 2.5
+            cost = np.minimum(1.0, diff).astype(np.float32)
+            if not qv.all():
+                cost[~qv, :] = 0.40
+            if not rv.all():
+                cost[:, ~rv] = 0.85
+            dist, _, _ = _subsequence_path(cost, warp_penalty)
+            if dist < best_dist:
+                best_dist = dist
+    return float(np.clip(1.0 - best_dist, 0.0, 1.0))
+
+
+class F0ContourCache:
+    """Disk + RAM cache for fast GPU/CPU YIN F0 contours (.cache/f0_v1)."""
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._mem = {}
+
+    def get(self, sha256, load_audio=None, device='cpu'):
+        cached = self._mem.get(sha256)
+        if cached is not None:
+            return cached
+        path = self.root / f'{sha256}.npz'
+        if path.is_file():
+            with np.load(path) as data:
+                val = (data['midi'].astype(np.float32), data['voiced'].astype(bool))
+            self._mem[sha256] = val
+            return val
+        if load_audio is None:
+            return None
+        midi, voiced = extract_yin_f0(load_audio(), device=device)
+        tmp = path.with_suffix('.tmp.npz')
+        np.savez(tmp, midi=midi.astype(np.float16), voiced=voiced)
+        tmp.replace(path)
+        val = (midi, voiced)
+        self._mem[sha256] = val
+        return val

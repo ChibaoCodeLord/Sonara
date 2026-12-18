@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Mic, AlertTriangle, Square, History, Search } from 'lucide-react';
+import { X, Mic, AlertTriangle, Square, History, Search, Upload } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useCatalog } from '../../hooks/useCatalog';
@@ -30,6 +30,24 @@ export function HumModal() {
   const [humError, setHumError] = useState('');
   const [micRetryCount, setMicRetryCount] = useState(0);
   const [systemModel, setSystemModel] = useState(null);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState('');
+  const recordedUrlRef = useRef('');
+
+  const replaceRecordedUrl = useCallback((nextUrl = '') => {
+    if (recordedUrlRef.current) {
+      URL.revokeObjectURL(recordedUrlRef.current);
+      recordedUrlRef.current = '';
+    }
+    if (nextUrl) recordedUrlRef.current = nextUrl;
+    setRecordedAudioUrl(nextUrl);
+  }, []);
+
+  useEffect(() => () => {
+    if (recordedUrlRef.current) {
+      URL.revokeObjectURL(recordedUrlRef.current);
+      recordedUrlRef.current = '';
+    }
+  }, []);
 
   useEffect(() => {
     if (!isHumModalOpen) return;
@@ -43,6 +61,7 @@ export function HumModal() {
   const timerRef = useRef(null);
   const hintTimerRef = useRef(null);
   const analyzingRef = useRef(false);
+  const fileInputRef = useRef(null);
   const panelRef = useOverlayFocus(isHumModalOpen, () => toggleHumModal(false));
 
   const {
@@ -59,21 +78,24 @@ export function HumModal() {
   const signalRef = useRef(false);
   useEffect(() => { signalRef.current = hasSignal; }, [hasSignal]);
 
-  const runAnalysis = useCallback(async (elapsedSeconds) => {
+  const analyzeAudioInput = useCallback(async (audioBlob, filename, elapsedSeconds) => {
     if (analyzingRef.current) return;
     analyzingRef.current = true;
     setHumError('');
-    const blob = await stopRecordingBlob();
+    if (audioBlob) {
+      replaceRecordedUrl(URL.createObjectURL(audioBlob));
+    } else {
+      replaceRecordedUrl('');
+    }
     setViewState('analyzing');
 
     try {
       const form = new FormData();
-      if (blob) {
-        const ext = blob.type?.includes('wav') ? 'wav' : 'webm';
-        form.append('audio', blob, `hum.${ext}`);
+      if (audioBlob) {
+        form.append('audio', audioBlob, filename);
       }
       form.append('mode', searchMode);
-      form.append('duration_ms', String(Math.max(1000, elapsedSeconds * 1000)));
+      form.append('duration_ms', String(Math.max(1000, Math.round(elapsedSeconds * 1000))));
       const data = await apiRequest('/hum/search', { method: 'POST', body: form });
       setResult(data);
       setViewState(data?.best_match ? 'result' : 'no-match');
@@ -106,7 +128,35 @@ export function HumModal() {
     } finally {
       analyzingRef.current = false;
     }
-  }, [stopRecordingBlob, searchMode, catalog]);
+  }, [replaceRecordedUrl, searchMode, catalog]);
+
+  const runAnalysis = useCallback(async (elapsedSeconds) => {
+    const blob = await stopRecordingBlob();
+    const ext = blob?.type?.includes('wav') ? 'wav' : 'webm';
+    await analyzeAudioInput(blob, `hum.${ext}`, elapsedSeconds);
+  }, [stopRecordingBlob, analyzeAudioInput]);
+
+  const handleFileUpload = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setHumError('File âm thanh vượt quá giới hạn 15 MB. Hãy cắt đoạn ngắn 5–20 giây để tìm chính xác nhất.');
+      setViewState('error');
+      return;
+    }
+    let estSec = 10;
+    try {
+      const tmpUrl = URL.createObjectURL(file);
+      estSec = await new Promise((resolve) => {
+        const el = new Audio(tmpUrl);
+        const done = (v) => { URL.revokeObjectURL(tmpUrl); resolve(v); };
+        el.onloadedmetadata = () => done(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10);
+        el.onerror = () => done(10);
+      });
+    } catch {}
+    await analyzeAudioInput(file, file.name || 'upload.wav', estSec);
+  };
 
   useEffect(() => {
     if (isHumModalOpen && viewState === 'recording' && isLiveMic) {
@@ -146,6 +196,7 @@ export function HumModal() {
     analyzingRef.current = false;
     setHumError('');
     setResult(null);
+    replaceRecordedUrl('');
     setRecordingSeconds(0);
     setMicRetryCount(c => c + 1);
     setViewState('recording');
@@ -244,13 +295,25 @@ export function HumModal() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
-              className="ui-button"
-            >
-              Bắt đầu nghe giai điệu
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
+                className="ui-button"
+              >
+                <Mic size={16} strokeWidth={1.5} /> Bắt đầu nghe giai điệu
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="ui-button ui-button-secondary"
+              >
+                <Upload size={16} strokeWidth={1.5} /> Tải file audio lên
+              </button>
+            </div>
+            <p className="text-[11px] text-sonara-subtext">
+              Hỗ trợ WAV, MP3, M4A, OGG, FLAC, WebM (tối đa 15 MB)
+            </p>
           </div>
         )}
 
@@ -381,17 +444,28 @@ export function HumModal() {
               <span className="w-1.5 bg-[#E5383B] rounded-full animate-wave-4" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-[18px] font-bold">Đang tìm trong 1.2 triệu bài hát</h3>
-              <p className="text-[13px] text-sonara-secondary">Đối chiếu đường nét giai điệu và nhịp phách…</p>
+              <h3 className="text-[18px] font-bold">
+                Đang tìm trong {systemModel?.indexed_tracks || '1.000'} bài hát
+              </h3>
+              <p className="text-[13px] text-sonara-secondary">Lọc nhiễu &amp; đối chiếu giai điệu V8 (Mix + Vocal)…</p>
             </div>
           </div>
         )}
 
         {/* 6. Result or No Match */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.webm,.aac"
+          className="hidden"
+          onChange={handleFileUpload}
+        />
         {viewState === 'result' && (
           <HumResultView
             result={result}
+            recordedAudioUrl={recordedAudioUrl}
             onReRecord={handleReRecord}
+            onUploadFile={() => fileInputRef.current?.click()}
             onNoMatch={() => setViewState('no-match')}
           />
         )}
@@ -399,7 +473,9 @@ export function HumModal() {
         {viewState === 'no-match' && (
           <HumResultView
             result={null}
+            recordedAudioUrl={recordedAudioUrl}
             onReRecord={handleReRecord}
+            onUploadFile={() => fileInputRef.current?.click()}
           />
         )}
       </div>

@@ -14,6 +14,8 @@ Stage 2 (Fine Temporal Alignment):
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -310,11 +312,11 @@ def score_v8_batch_torch(
             g_flat_t = g_sims.view(B, -1).argmax(dim=1)
             global_max_t = g_sims.view(B, -1).gather(1, g_flat_t[:, None]).squeeze(1)
 
-            sim = torch.matmul(q_local_t.unsqueeze(0), rl_pad.transpose(1, 2)).float().clamp_(-1.0, 1.0)
+            sim = torch.matmul(q_local_t.unsqueeze(0), rl_pad.transpose(1, 2)).clamp_(-1.0, 1.0)
             l_mask = torch.arange(max_tr, device=dev)[None, None, :] >= tr_t[:, None, None]
             sim = sim.masked_fill(l_mask, -1e4)
 
-            max_per_q = sim.amax(dim=2)
+            max_per_q = sim.amax(dim=2).float()
             if Tq > 4:
                 k_q = max(1, int(round(0.85 * Tq)))
                 q85_t = torch.topk(max_per_q, k=k_q, dim=1).values.mean(dim=1)
@@ -348,11 +350,12 @@ def score_v8_batch_torch(
                         acc.add_(sim[:, i:i + Tq_out, cols[i]:cols[i] + Tg_out])
                     acc.mul_(inv_L)
                     acc = acc.masked_fill(sh_mask, -1e4)
-                    row_max = acc.amax(dim=2)
+                    row_max = acc.amax(dim=2).float()
                     best_per_q = row_max if best_per_q is None else torch.maximum(best_per_q, row_max)
 
-                    flat_t = acc.view(B, -1).argmax(dim=1)
-                    cur_max_t = acc.view(B, -1).gather(1, flat_t[:, None]).squeeze(1)
+                    acc_f = acc.view(B, -1)
+                    flat_t = acc_f.argmax(dim=1)
+                    cur_max_t = acc_f.gather(1, flat_t[:, None]).squeeze(1).float()
                     better = cur_max_t > best_val_t
                     best_val_t = torch.where(better, cur_max_t, best_val_t)
                     best_flat_t = torch.where(better, flat_t, best_flat_t)
@@ -407,6 +410,12 @@ def score_v8_batch_torch(
                     qi_g, ri_g, ref_starts, ref_duration, local_frames, Nq,
                 )
 
+    if dev.type == 'cuda':
+        try:
+            if torch.cuda.mem_get_info(dev)[0] < 400 * 1024 * 1024:
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     return [r for r in results if r is not None]
 
 
@@ -440,12 +449,38 @@ class ScalableTwoStageIndex:
         self._song_list: List[str] = []
         self._chunk_song_idx: Optional[np.ndarray] = None
         self._chunk_local_arr: Optional[np.ndarray] = None
+        total_ram_bytes = 0
+        try:
+            if os.name == 'nt':
+                import ctypes
+                class _MEM(ctypes.Structure):
+                    _fields_ = [('len', ctypes.c_ulong), ('load', ctypes.c_ulong), ('totPhys', ctypes.c_ulonglong), ('availPhys', ctypes.c_ulonglong), ('totPage', ctypes.c_ulonglong), ('availPage', ctypes.c_ulonglong), ('totVirt', ctypes.c_ulonglong), ('availVirt', ctypes.c_ulonglong), ('availExt', ctypes.c_ulonglong)]
+                _m = _MEM(len=ctypes.sizeof(_MEM))
+                ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_m))
+                total_ram_bytes = int(_m.totPhys)
+            elif hasattr(os, 'sysconf'):
+                total_ram_bytes = int(os.sysconf('SC_PHYS_PAGES')) * int(os.sysconf('SC_PAGE_SIZE'))
+        except Exception:
+            total_ram_bytes = 0
+
         self._local_ram_cache: Dict[str, np.ndarray] = {}
         self._local_ram_bytes: int = 0
-        self._max_ram_cache_bytes: int = 512 * 1024 * 1024
-        self._cuda_cache: Dict[str, Tuple['torch.Tensor', 'torch.Tensor']] = {}
+        self._max_ram_cache_bytes: int = (192 * 1024 * 1024) if (0 < total_ram_bytes <= 12 * 1024 ** 3) else (512 * 1024 * 1024)
+        self._cuda_cache: 'OrderedDict[str, Tuple[torch.Tensor, torch.Tensor, int]]' = OrderedDict()
         self._cuda_cache_bytes: int = 0
-        self._max_cuda_cache_bytes: int = 512 * 1024 * 1024
+        max_cuda_bytes = 512 * 1024 * 1024
+        if torch is not None and torch.cuda.is_available():
+            try:
+                free_vram, total_vram = torch.cuda.mem_get_info()
+                if total_vram <= int(6.5 * 1024 ** 3):
+                    # Reserve ~1.7 GB for PyTorch/desktop/long-query batch ops; split rest safely across mix & vocal.
+                    usable = max(512 * 1024 * 1024, int(free_vram) - int(1.7 * 1024 ** 3))
+                    max_cuda_bytes = min(500 * 1024 * 1024, usable // 2)
+                else:
+                    max_cuda_bytes = min(2048 * 1024 * 1024, max(512 * 1024 * 1024, int(total_vram * 0.20)))
+            except Exception:
+                pass
+        self._max_cuda_cache_bytes: int = max_cuda_bytes
         self._hub_bias: Dict[str, float] = {}
 
     @property
@@ -518,7 +553,7 @@ class ScalableTwoStageIndex:
             self._local_ram_bytes = max(0, self._local_ram_bytes - int(old.nbytes))
         old_gpu = self._cuda_cache.pop(song_id, None)
         if old_gpu is not None:
-            self._cuda_cache_bytes = max(0, self._cuda_cache_bytes - int(old_gpu[0].nbytes + old_gpu[1].nbytes))
+            self._cuda_cache_bytes = max(0, self._cuda_cache_bytes - int(old_gpu[2]))
         self._matrix = None
         self._faiss_index = None
 
@@ -557,6 +592,15 @@ class ScalableTwoStageIndex:
             loaded += 1
         return loaded
 
+    def _put_cuda_cache(self, song_id: str, ref_g: 'torch.Tensor', ref_l: 'torch.Tensor', need_bytes: int) -> None:
+        if need_bytes > self._max_cuda_cache_bytes:
+            return
+        while self._cuda_cache and (self._cuda_cache_bytes + need_bytes > self._max_cuda_cache_bytes):
+            _, (_, _, evicted_bytes) = self._cuda_cache.popitem(last=False)
+            self._cuda_cache_bytes = max(0, self._cuda_cache_bytes - int(evicted_bytes))
+        self._cuda_cache[song_id] = (ref_g, ref_l, need_bytes)
+        self._cuda_cache_bytes += need_bytes
+
     def load_cuda_pair(
         self,
         song_id: str,
@@ -564,11 +608,12 @@ class ScalableTwoStageIndex:
         global_arr: Optional[np.ndarray] = None,
         local_fallback: Optional[np.ndarray] = None,
     ) -> Optional[Tuple['torch.Tensor', 'torch.Tensor']]:
-        """Return `(ref_global_fp16, ref_local_fp16)` on GPU, caching within VRAM budget."""
+        """Return `(ref_global_fp16, ref_local_fp16)` on GPU, caching with LRU eviction."""
         assert torch is not None
         cached = self._cuda_cache.get(song_id)
         if cached is not None and cached[0].device == device:
-            return cached
+            self._cuda_cache.move_to_end(song_id)
+            return cached[0], cached[1]
         if global_arr is None:
             return None
         mm = self.load_local_memmap(song_id)
@@ -583,25 +628,85 @@ class ScalableTwoStageIndex:
         need_bytes = int(g_np.nbytes + loc_np.nbytes)
         ref_g = torch.from_numpy(g_np).to(device, non_blocking=True)
         ref_l = torch.from_numpy(loc_np).to(device, non_blocking=True)
-        if self._cuda_cache_bytes + need_bytes <= self._max_cuda_cache_bytes:
-            self._cuda_cache[song_id] = (ref_g, ref_l)
-            self._cuda_cache_bytes += need_bytes
+        self._put_cuda_cache(song_id, ref_g, ref_l, need_bytes)
         return ref_g, ref_l
+
+    def load_cuda_batch(
+        self,
+        song_ids: Sequence[str],
+        device: 'torch.device',
+        songs_by_id: Dict[str, dict],
+        emb_key: str = 'embeddings',
+        loc_key: str = 'local_embeddings',
+    ) -> Dict[str, Tuple['torch.Tensor', 'torch.Tensor']]:
+        """Fetch `(ref_g, ref_l)` for a shortlist once, reading disk misses in parallel."""
+        assert torch is not None
+        out: Dict[str, Tuple['torch.Tensor', 'torch.Tensor']] = {}
+        misses: List[str] = []
+        for sid in song_ids:
+            if sid in out:
+                continue
+            cached = self._cuda_cache.get(sid)
+            if cached is not None and cached[0].device == device:
+                self._cuda_cache.move_to_end(sid)
+                out[sid] = (cached[0], cached[1])
+            elif sid in songs_by_id and emb_key in songs_by_id[sid]:
+                misses.append(sid)
+
+        if not misses:
+            return out
+
+        def _read_miss(sid: str):
+            song = songs_by_id[sid]
+            meta = self._song_meta.get(sid)
+            local_file = meta.get('local_file') if meta else None
+            loc_np = None
+            cached_ram = self._local_ram_cache.get(sid)
+            if cached_ram is not None:
+                loc_np = cached_ram
+            elif local_file and Path(local_file).is_file():
+                loc_np = np.array(np.load(local_file, mmap_mode='r'), dtype=np.float16, copy=True)
+            elif song.get(loc_key) is not None:
+                loc_np = np.array(song[loc_key], dtype=np.float16, copy=True)
+            if loc_np is None:
+                return sid, None, None
+            g_np = np.array(song[emb_key], dtype=np.float16, copy=True)
+            return sid, g_np, loc_np
+
+        if len(misses) > 4:
+            with ThreadPoolExecutor(max_workers=min(6, len(misses))) as ex:
+                loaded = list(ex.map(_read_miss, misses))
+        else:
+            loaded = [_read_miss(sid) for sid in misses]
+
+        for sid, g_np, loc_np in loaded:
+            if g_np is None or loc_np is None:
+                continue
+            need_bytes = int(g_np.nbytes + loc_np.nbytes)
+            ref_g = torch.from_numpy(g_np).to(device, non_blocking=True)
+            ref_l = torch.from_numpy(loc_np).to(device, non_blocking=True)
+            self._put_cuda_cache(sid, ref_g, ref_l, need_bytes)
+            out[sid] = (ref_g, ref_l)
+        return out
 
     def preload_cuda_cache(self, device: 'torch.device', songs_by_id: Dict[str, dict], emb_key: str = 'embeddings') -> int:
         """Preload gallery float16 tensors into GPU VRAM up to budget."""
         if torch is None or device.type != 'cuda':
             return 0
         loaded = 0
+        stop_threshold = int(self._max_cuda_cache_bytes * 0.96)
         for sid in self._song_meta:
+            if self._cuda_cache_bytes >= stop_threshold:
+                break
             if sid in self._cuda_cache:
                 continue
             song = songs_by_id.get(sid)
             if not song or emb_key not in song:
                 continue
+            prev_len = len(self._cuda_cache)
             before = self._cuda_cache_bytes
             self.load_cuda_pair(sid, device, song[emb_key])
-            if self._cuda_cache_bytes == before and self._cuda_cache_bytes >= self._max_cuda_cache_bytes:
+            if len(self._cuda_cache) <= prev_len and self._cuda_cache_bytes <= before:
                 break
             loaded += 1
         return loaded
@@ -620,11 +725,11 @@ class ScalableTwoStageIndex:
             try:
                 dev = torch.device('cuda')
                 mat = torch.from_numpy(self._matrix).to(dev, dtype=torch.float16)
-                sim_all = (mat @ mat.T).float()
+                mat_t = mat.T
                 sidx = torch.from_numpy(self._chunk_song_idx).to(dev)
                 for si, sid in enumerate(self._song_list):
                     mask = sidx == si
-                    other = sim_all[mask][:, ~mask]
+                    other = (mat[mask] @ mat_t).float()[:, ~mask]
                     if other.numel() == 0:
                         raw_hub[sid] = 0.0
                     else:
@@ -633,11 +738,12 @@ class ScalableTwoStageIndex:
             except Exception:
                 raw_hub.clear()
         if not raw_hub:
-            sim_all = self._matrix @ self._matrix.T
+            mat = self._matrix
+            mat_t = mat.T
             sidx = self._chunk_song_idx
             for si, sid in enumerate(self._song_list):
                 mask = sidx == si
-                other = sim_all[mask][:, ~mask]
+                other = (mat[mask] @ mat_t)[:, ~mask]
                 if other.size == 0:
                     raw_hub[sid] = 0.0
                 else:

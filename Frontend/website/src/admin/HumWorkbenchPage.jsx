@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useId } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  Mic, Square, Upload, RefreshCw, Play, Search, CheckCircle2, Plus, Trash2,
+  Mic, Square, Upload, RefreshCw, Play, Pause, Search, CheckCircle2, Plus, Trash2,
   Edit3, Sliders, Cpu, Layers, Database, Radio, ArrowRight, RotateCcw,
-  Download, Volume2, Sparkles, Check, ChevronDown
+  Download, Volume2, Sparkles, Check, ChevronDown, X, ExternalLink
 } from 'lucide-react';
 import {
   PageHead, Panel, Stat, Table, Button, Field, Confirm, Pager,
@@ -89,10 +90,10 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   const [selectedModelCode, setSelectedModelCode] = useState('');
   const [corpusSource, setCorpusSource] = useState('demo_library');
   const [searchMode, setSearchMode] = useState('v8_sota');
-  const [trimSilence, setTrimSilence] = useState(false);
-  const [bandpass, setBandpass] = useState(false);
-  const [noiseReduction, setNoiseReduction] = useState('0');
-  const [micNoiseSuppression, setMicNoiseSuppression] = useState(false);
+  const [trimSilence, setTrimSilence] = useState(true);
+  const [bandpass, setBandpass] = useState(true);
+  const [noiseReduction, setNoiseReduction] = useState('0.4');
+  const [micNoiseSuppression, setMicNoiseSuppression] = useState(true);
 
   const [result, setResult] = useState(null);
   const [showTop20, setShowTop20] = useState(false);
@@ -530,9 +531,10 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
               </label>
               <Field label="Giảm nhiễu nền đều">
                 <select value={noiseReduction} onChange={e => setNoiseReduction(e.target.value)} disabled={busy}>
+                  <option value="0.4">Nhẹ (0.4 · Khuyên dùng — giữ chuẩn hòa âm)</option>
+                  <option value="0.65">Vừa (0.65 · Phòng có quạt / ồn nhẹ)</option>
+                  <option value="0.85">Mạnh (0.85 · Môi trường ồn nhiều)</option>
                   <option value="0">Tắt — giữ nguyên tín hiệu gốc</option>
-                  <option value="0.4">Nhẹ (0.4)</option>
-                  <option value="0.8">Vừa (0.8)</option>
                 </select>
               </Field>
             </div>
@@ -618,11 +620,32 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                     <div className="ad-hum-audio-box">
                       <div className="ad-hum-audio-head">
                         <span>
-                          Audio dùng để tìm: {result.query_processing?.processed_seconds?.toFixed(2)}s
-                          {result.query_processing ? ` (cắt đầu ${result.query_processing.trim_start_seconds}s · cuối ${result.query_processing.trim_end_seconds}s)` : ''}
+                          Audio dùng để tìm (đã lọc): {result.query_processing?.processed_seconds?.toFixed(2)}s
+                          {result.query_processing ? ` / ${result.query_processing.original_seconds?.toFixed(2)}s (cắt đầu ${Number(result.query_processing.trim_start_seconds || 0).toFixed(2)}s · cuối ${Number(result.query_processing.trim_end_seconds || 0).toFixed(2)}s)` : ''}
                         </span>
                       </div>
+                      {!!result.query_processing?.applied_filters?.length && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                          {result.query_processing.applied_filters.map(tag => (
+                            <span key={tag} className="ad-mono-pill">{tag}</span>
+                          ))}
+                          {typeof result.query_processing.active_fraction === 'number' && (
+                            <span className="ad-mono-pill">Giai điệu {Math.round(result.query_processing.active_fraction * 100)}%</span>
+                          )}
+                        </div>
+                      )}
                       <audio controls src={result.processed_audio_url} preload="metadata" className="w-full" />
+                      {queryUrl && (
+                        <div style={{ marginTop: 8 }}>
+                          <small style={{ display: 'block', marginBottom: 4, opacity: 0.78 }}>So sánh với bản gốc trước khi lọc:</small>
+                          <audio controls src={queryUrl} preload="metadata" className="w-full" />
+                        </div>
+                      )}
+                      {!!result.query_processing?.warnings?.length && (
+                        <small style={{ display: 'block', marginTop: 6, color: '#f59e0b' }}>
+                          {result.query_processing.warnings.join(' ')}
+                        </small>
+                      )}
                     </div>
                   )}
                   {result.ranking_diagnostics && (
@@ -767,6 +790,10 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
   const notice = useNotice();
   const [source, setSource] = useState(preferredSource || statsData?.active_corpus || 'catalog'); // 'catalog' | 'demo_library'
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'unindexed' | 'indexed'
+  const [catalogFilter, setCatalogFilter] = useState('');
+  const [genreFilter, setGenreFilter] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+  const [sortOrder, setSortOrder] = useState('seq_asc');
 
   useEffect(() => {
     if (preferredSource) setSource(preferredSource);
@@ -787,16 +814,87 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
   const [uploadPct, setUploadPct] = useState(null);
   const fileInputRef = useRef(null);
 
+  const [playingRow, setPlayingRow] = useState(null);
+  const [loadingPlayId, setLoadingPlayId] = useState('');
+  const [playError, setPlayError] = useState('');
+
   const queryStr = useMemo(() => {
-    const p = new URLSearchParams({ source, status: statusFilter, page: String(page), limit: '50' });
+    const p = new URLSearchParams({ source, status: statusFilter, sort: sortOrder, page: String(page), limit: '50' });
     if (searchTerm.trim()) p.set('q', searchTerm.trim());
+    if (catalogFilter) p.set('catalog_source', catalogFilter);
+    if (genreFilter) p.set('genre', genreFilter);
+    if (modelFilter) p.set('model', modelFilter);
     return p.toString();
-  }, [source, statusFilter, page, searchTerm]);
+  }, [source, statusFilter, catalogFilter, genreFilter, modelFilter, sortOrder, page, searchTerm]);
 
   const poolState = useResource(`/admin/hum/library-pool?${queryStr}`);
   const d = poolState.data;
   const items = d?.items || [];
   const summary = d?.summary;
+  const facets = d?.facets || { sources: [], genres: [], models: [] };
+  const hasActiveFilters = Boolean(searchTerm.trim() || statusFilter !== 'all' || catalogFilter || genreFilter || modelFilter || sortOrder !== 'seq_asc');
+
+  const switchSourceTab = (nextSource) => {
+    setSource(nextSource);
+    setPage(1);
+    setCatalogFilter('');
+    setGenreFilter('');
+    setModelFilter('');
+    setSortOrder('seq_asc');
+    clearSelection();
+  };
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('all');
+    setCatalogFilter('');
+    setGenreFilter('');
+    setModelFilter('');
+    setSortOrder('seq_asc');
+    setPage(1);
+  };
+
+  const handlePlayRow = async (row) => {
+    if (playingRow?.id === row.id) {
+      setPlayingRow(null);
+      setPlayError('');
+      return;
+    }
+    setPlayError('');
+    setLoadingPlayId(row.id);
+    try {
+      let url = '';
+      if (source === 'demo_library' || row.source_group === 'demo_library') {
+        url = row.audio_url;
+      } else {
+        try {
+          const r = await api(`/admin/songs/${row.id}/preview-session`, { method: 'POST' });
+          url = r.url;
+        } catch (err) {
+          if (row.audio_url && /^https?:\/\//i.test(row.audio_url)) {
+            url = row.audio_url;
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (!url) throw new Error('Bài hát này chưa có nguồn audio để phát thử.');
+      setPlayingRow({
+        id: row.id,
+        seq: row.seq,
+        title: row.title,
+        artist: row.artist,
+        source: row.source,
+        source_group: row.source_group || source,
+        cover_url: row.cover_url,
+        url,
+      });
+    } catch (err) {
+      notice(err?.message || 'Không thể mở phiên nghe thử cho bài hát này.', 'error');
+    } finally {
+      setLoadingPlayId('');
+    }
+  };
 
   // Automatically keep startSeqInput pointed at the next unindexed song (#301 after 300 indexed)
   useEffect(() => {
@@ -937,14 +1035,14 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
           <button
             type="button"
             className={source === 'catalog' ? 'is-active' : ''}
-            onClick={() => { setSource('catalog'); setPage(1); clearSelection(); }}
+            onClick={() => switchSourceTab('catalog')}
           >
             <Database size={15} /> Catalog Sonara MongoDB ({statsData?.catalog_indexed ?? 0}/{statsData?.catalog_total ?? 531} bài)
           </button>
           <button
             type="button"
             className={source === 'demo_library' ? 'is-active' : ''}
-            onClick={() => { setSource('demo_library'); setPage(1); clearSelection(); }}
+            onClick={() => switchSourceTab('demo_library')}
           >
             <Layers size={15} /> Thư viện MP3 Demo ({statsData?.demo_indexed ?? 244}/{statsData?.demo_total ?? 257} bài)
           </button>
@@ -1067,7 +1165,7 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
             <input
               value={searchTerm}
               onChange={e => { setSearchTerm(e.target.value); setPage(1); }}
-              placeholder="Tìm theo tên bài hát, nghệ sĩ hoặc #STT…"
+              placeholder="Tìm theo tên bài hát, nghệ sĩ, thể loại hoặc #STT…"
             />
           </div>
           <label className="ad-filter">
@@ -1078,18 +1176,101 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
               <option value="indexed">Đã lập chỉ mục</option>
             </select>
           </label>
+          {facets.sources.length > 0 && (
+            <label className="ad-filter">
+              <span>{source === 'demo_library' ? 'Định dạng' : 'Nguồn'}</span>
+              <select value={catalogFilter} onChange={e => { setCatalogFilter(e.target.value); setPage(1); }}>
+                <option value="">Tất cả</option>
+                {facets.sources.map(src => (
+                  <option key={src} value={src}>{src}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {facets.genres.length > 0 && (
+            <label className="ad-filter">
+              <span>Thể loại</span>
+              <select value={genreFilter} onChange={e => { setGenreFilter(e.target.value); setPage(1); }}>
+                <option value="">Tất cả</option>
+                {facets.genres.map(g => (
+                  <option key={g} value={g}>{g}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {facets.models.length > 0 && (
+            <label className="ad-filter">
+              <span>Model đã nạp</span>
+              <select value={modelFilter} onChange={e => { setModelFilter(e.target.value); setPage(1); }}>
+                <option value="">Tất cả</option>
+                {facets.models.map(mCode => (
+                  <option key={mCode} value={mCode}>{mCode}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="ad-filter">
+            <span>Sắp xếp</span>
+            <select value={sortOrder} onChange={e => { setSortOrder(e.target.value); setPage(1); }}>
+              <option value="seq_asc">#STT tăng dần</option>
+              <option value="seq_desc">#STT giảm dần</option>
+              <option value="title_asc">Tên bài (A–Z)</option>
+              <option value="duration_desc">Thời lượng dài nhất</option>
+              <option value="indexed_desc">Mới lập chỉ mục</option>
+            </select>
+          </label>
           {summary?.next_unindexed_seq <= (summary?.total_all || 0) && (
             <Button
               onClick={() => {
-                setStatusFilter('all');
-                setSearchTerm('');
+                resetFilters();
                 setPage(Math.max(1, Math.ceil(summary.next_unindexed_seq / 50)));
               }}
             >
               Xem từ bài #{summary.next_unindexed_seq} <ArrowRight size={14} />
             </Button>
           )}
+          {hasActiveFilters && (
+            <Button onClick={resetFilters}>
+              <RotateCcw size={14} /> Đặt lại lọc
+            </Button>
+          )}
         </div>
+
+        {playingRow && (
+          <div className="ad-hum-preview-bar" role="region" aria-label="Trình nghe thử bài hát">
+            <div className="ad-hum-preview-info">
+              {playingRow.cover_url && <img src={playingRow.cover_url} alt="" />}
+              <div>
+                <strong>#{String(playingRow.seq).padStart(3, '0')} · {playingRow.title}</strong>
+                <small>{playingRow.artist} · {playingRow.source}</small>
+              </div>
+            </div>
+            <div className="ad-hum-preview-controls">
+              <audio
+                key={playingRow.id}
+                controls
+                autoPlay
+                preload="metadata"
+                src={playingRow.url}
+                onError={() => setPlayError('Không phát được audio. Liên kết có thể đã hết hạn hoặc bị chặn.')}
+              />
+              {playingRow.source_group !== 'demo_library' && (
+                <Link className="ad-text-link" to={`/admin/tracks/${playingRow.id}`} title="Mở chi tiết bài hát">
+                  <ExternalLink size={14} /> Chi tiết
+                </Link>
+              )}
+              <button
+                type="button"
+                className="ad-hum-close-preview"
+                aria-label="Đóng trình nghe thử"
+                onClick={() => { setPlayingRow(null); setPlayError(''); }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            {playError && <span className="ad-hum-preview-err">{playError}</span>}
+          </div>
+        )}
 
         {selectedCount > 0 && (
           <div className="ad-hum-selection-bar">
@@ -1130,10 +1311,10 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
         {/* Pool Table */}
         <ResourceTableWrapper state={poolState}>
           <div className="ad-table-wrap" tabIndex={0}>
-            <table className="ad-table">
+            <table className="ad-table ad-hum-pool-table">
               <thead>
                 <tr>
-                  <th style={{ width: '44px' }}>
+                  <th className="ad-hum-check-col">
                     <input
                       type="checkbox"
                       aria-label="Chọn tất cả trang này"
@@ -1142,19 +1323,21 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
                     />
                   </th>
                   <th style={{ width: '76px' }}>#STT</th>
-                  <th style={{ width: '34%' }}>Bài hát &amp; Nghệ sĩ</th>
-                  <th style={{ width: '14%' }}>Nguồn</th>
-                  <th style={{ width: '12%' }}>Thời lượng</th>
-                  <th style={{ width: '16%' }}>Trạng thái Hum</th>
-                  <th style={{ width: '16%', textAlign: 'right' }}>Thao tác</th>
+                  <th style={{ width: '31%' }}>Bài hát &amp; Nghệ sĩ</th>
+                  <th style={{ width: '13%' }}>Nguồn</th>
+                  <th style={{ width: '11%' }}>Thời lượng</th>
+                  <th style={{ width: '15%' }}>Trạng thái Hum</th>
+                  <th style={{ width: '20%', textAlign: 'right' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((row, idx) => {
                   const checked = Boolean(selectedMap[row.id]);
+                  const isPlayingThis = playingRow?.id === row.id;
+                  const isLoadingPlay = loadingPlayId === row.id;
                   return (
-                    <tr key={row.id} className={checked ? 'is-selected-row' : ''}>
-                      <td>
+                    <tr key={row.id} className={`${checked ? 'is-selected-row' : ''} ${isPlayingThis ? 'is-playing-row' : ''}`}>
+                      <td className="ad-hum-check-col">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -1170,13 +1353,17 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
                           {row.cover_url && <img src={row.cover_url} alt="" loading="lazy" />}
                           <div>
                             <strong>{row.title}</strong>
-                            <small>{row.artist}{row.qbh_model_code ? ` · ${row.qbh_model_code}` : ''}</small>
+                            <small>
+                              {row.artist}
+                              {row.genre ? ` · ${row.genre}` : ''}
+                              {row.qbh_model_code ? ` · ${row.qbh_model_code}` : ''}
+                            </small>
                           </div>
                         </div>
                       </td>
                       <td>
                         <span className="ad-badge archived">
-                          {row.source === 'demo_library' ? `Demo ${row.ext}` : row.source}
+                          {row.source_group === 'demo_library' ? `Demo ${row.ext}` : row.source}
                         </span>
                       </td>
                       <td>
@@ -1188,12 +1375,23 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
                           : <span className="ad-badge unreleased">Chưa nạp</span>}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <Button
-                          disabled={busyBatch}
-                          onClick={() => runBatchIndex({ mode: 'selected', ids: [row.id] }, `Đã nạp #${row.seq}`)}
-                        >
-                          {row.qbh_indexed ? 'Nạp lại' : `+ Nạp #${row.seq}`}
-                        </Button>
+                        <div className="ad-hum-row-actions">
+                          <Button
+                            disabled={isLoadingPlay || !row.has_audio}
+                            onClick={() => handlePlayRow(row)}
+                            className={`ad-hum-play-btn ${isPlayingThis ? 'is-playing' : ''}`}
+                            title={row.has_audio ? (isPlayingThis ? 'Dừng nghe thử' : 'Nghe thử bài hát') : 'Bài hát chưa có audio'}
+                            aria-label={isPlayingThis ? `Dừng nghe ${row.title}` : `Nghe thử ${row.title}`}
+                          >
+                            {isPlayingThis ? <Pause size={13} /> : <Play size={13} />}
+                          </Button>
+                          <Button
+                            disabled={busyBatch}
+                            onClick={() => runBatchIndex({ mode: 'selected', ids: [row.id] }, `Đã nạp #${row.seq}`)}
+                          >
+                            {row.qbh_indexed ? 'Nạp lại' : `+ Nạp #${row.seq}`}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );

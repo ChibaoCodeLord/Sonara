@@ -1,0 +1,6 @@
+node_modules
+uploads
+temp
+scripts/staging
+.env
+*.log

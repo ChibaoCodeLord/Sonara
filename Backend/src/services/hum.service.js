@@ -3,17 +3,18 @@ import { ApiError } from '../utils/apiError.js';
 import { objectId, choice } from '../utils/validation.js';
 import { publicTracks } from './catalogPolicy.service.js';
 import { enrichTracks } from './track.service.js';
-import { getSystemHumContext, qbhFetch } from './adminHum.service.js';
+import { getSystemHumContext, qbhFetch, signHumAudioUrl } from './adminHum.service.js';
 
 async function callPythonQbh(fileBuffer, searchMode, cascadeK, queryOptions = {}) {
   const mode = searchMode || 'v8_sota';
   const timeoutMs = 120000;
+  const kHeader = Number(cascadeK) > 0 ? String(Math.min(500, Math.round(Number(cascadeK)))) : 'auto';
   return qbhFetch('/api/search', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',
       'X-Search-Mode': mode,
-      'X-Cascade-K': String(cascadeK || 200),
+      'X-Cascade-K': kHeader,
       'X-Query-Options': JSON.stringify({
         trim_silence: Boolean(queryOptions?.trim_silence),
         bandpass: Boolean(queryOptions?.bandpass),
@@ -29,15 +30,16 @@ export async function qbhHealth() {
     getSystemHumContext(),
     Track.countDocuments({ deleted_at: null, qbh_indexed: true }),
     Track.countDocuments({ deleted_at: null, hum_index_opt_in: { $ne: false } }),
-    qbhFetch('/api/state', {}, 1500),
+    qbhFetch('/api/state', {}, 4500),
   ]);
   return {
     online: health.ok,
-    active_corpus: config.active_corpus || 'demo_library',
+    active_corpus: config.active_corpus || 'catalog',
     model_version: config.active_model_code,
     model_name: activeModel?.name || config.active_model_code,
     default_search_mode: 'v8_sota',
-    default_cascade_k: Math.max(150, Number(config.default_cascade_k) || 200),
+    default_cascade_k: Number(config.default_cascade_k) > 0 ? Number(config.default_cascade_k) : null,
+    default_query_options: config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 },
     indexed_tracks: indexedTracks || totalTracks,
     total_tracks: totalTracks,
     engine_label: health.ok ? health.data?.model?.label : null,
@@ -54,9 +56,14 @@ export async function searchHum(user, file, body = {}) {
   const mode = choice(body.mode || 'hum', 'mode', ['hum', 'ambient']);
   const durationMs = Math.max(0, Math.min(60000, Number(body.duration_ms) || 8000));
   const { config, activeModel } = await getSystemHumContext();
-  // Production main flow uses V8 Two-Stage (v8_sota) without DTW/CNN Reranker to stay < 1s.
+  // Production main flow uses V8 Two-Stage (v8_sota) without DTW/CNN Reranker for best speed & accuracy.
   const systemSearchMode = 'v8_sota';
-  const systemCascadeK = Math.max(150, Number(config.default_cascade_k) || 200);
+  const rawK = Number(config.default_cascade_k);
+  const systemCascadeK = Number.isFinite(rawK) && rawK > 0 ? Math.min(500, Math.round(rawK)) : 0;
+  const baseQueryOptions = config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 };
+  const effectiveQueryOptions = mode === 'ambient'
+    ? { ...baseQueryOptions, trim_silence: false, noise_reduction: 0 }
+    : baseQueryOptions;
 
   // Try real Python QBH inference service first if running
   let pyResp = null;
@@ -66,8 +73,16 @@ export async function searchHum(user, file, body = {}) {
       file.buffer,
       systemSearchMode,
       systemCascadeK,
-      config.default_query_options
+      effectiveQueryOptions
     );
+    if (!pyResp.ok && pyResp.status === 400 && effectiveQueryOptions.trim_silence) {
+      pyResp = await callPythonQbh(
+        file.buffer,
+        systemSearchMode,
+        systemCascadeK,
+        { ...effectiveQueryOptions, trim_silence: false }
+      );
+    }
     if (pyResp.ok && pyResp.data) {
       pyResult = pyResp.data;
     } else if (pyResp.status === 400 || pyResp.status === 409) {
@@ -105,10 +120,14 @@ function splitArtistTitle(rawTitle) {
   let engineUsed = false;
   let fallbackReason = null;
 
-  if (pyResult?.results?.length) {
+  const rawPyCandidates = pyResult?.top20_results?.length
+    ? pyResult.top20_results.slice(0, 20)
+    : (pyResult?.results || []).slice(0, 20);
+
+  if (rawPyCandidates.length) {
     engineUsed = true;
     modelVersion = config.active_model_code || pyResult.model_label || modelVersion;
-    const directIds = pyResult.results.map(r => r.catalog_track_id).filter(Boolean);
+    const directIds = rawPyCandidates.map(r => r.catalog_track_id).filter(Boolean);
     const directTracks = directIds.length
       ? await Track.find({ _id: { $in: directIds }, deleted_at: null }).lean()
       : [];
@@ -121,7 +140,7 @@ function splitArtistTitle(rawTitle) {
       const norm = normalizeSongKey(t.title);
       if (norm && !byNormTitle.has(norm)) byNormTitle.set(norm, t);
     }
-    candidates = pyResult.results.slice(0, 5).map((r, idx) => {
+    candidates = rawPyCandidates.map((r, idx) => {
       const rawTitle = String(r.title || '');
       const cleanTitle = rawTitle.toLowerCase();
       const parsed = splitArtistTitle(rawTitle);
@@ -163,10 +182,10 @@ function splitArtistTitle(rawTitle) {
     const seedByte = file?.buffer?.length ? (file.buffer[Math.min(64, file.buffer.length - 1)] + file.buffer.length) : Date.now();
     const startIdx = seedByte % Math.max(1, Math.min(pool.length, 10));
     const rotated = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
-    const scores = [92, 78, 64, 51, 42];
-    candidates = rotated.slice(0, 5).map((t, idx) => ({
+    const limitFallback = Math.min(20, rotated.length);
+    candidates = rotated.slice(0, limitFallback).map((t, idx) => ({
       track: t,
-      confidence: scores[idx],
+      confidence: Math.max(20, 92 - idx * 4),
       match_offset_ms: 28000 + idx * 9000,
     }));
   } else {
@@ -204,6 +223,10 @@ function splitArtistTitle(rawTitle) {
     audio_saved: Boolean(user?.hum_history_opt_in !== false && body.save_audio === 'true'),
   });
 
+  const processedAudioUrl = pyResult?.processed_audio_url
+    ? signHumAudioUrl(`/api/v1/hum/proxy-audio?path=${encodeURIComponent(pyResult.processed_audio_url)}`, pyResult.processed_audio_url)
+    : '';
+
   return {
     log_id: String(log._id),
     status: log.status,
@@ -214,8 +237,11 @@ function splitArtistTitle(rawTitle) {
     search_mode: systemSearchMode,
     latency_ms,
     indexed_count: Math.max(pool.length, await Track.countDocuments(indexedFilter)),
+    processed_audio_url: processedAudioUrl,
+    query_processing: pyResult?.query_processing || null,
     best_match: best,
-    alternatives: formatted.slice(1, 5),
+    alternatives: formatted.slice(1, 20),
+    top20_results: formatted,
   };
 }
 

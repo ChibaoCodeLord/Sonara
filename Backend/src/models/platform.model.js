@@ -105,13 +105,13 @@ export const QbhModel = mongoose.model('QbhModel', qbhModelSchema, 'qbh_models')
 const humSystemConfigSchema = new Schema({
   _id: { type: String, default: 'default' },
   active_model_code: { type: String, default: 'qbh_final_v8_finetune_best.pth' },
-  active_corpus: { type: String, enum: ['catalog', 'demo_library'], default: 'demo_library' },
+  active_corpus: { type: String, enum: ['catalog', 'demo_library'], default: 'catalog' },
   default_search_mode: { type: String, default: 'v8_sota' },
-  default_cascade_k: { type: Number, default: 200 },
+  default_cascade_k: { type: Number, default: 0 },
   default_query_options: {
-    trim_silence: { type: Boolean, default: false },
-    bandpass: { type: Boolean, default: false },
-    noise_reduction: { type: Number, default: 0 },
+    trim_silence: { type: Boolean, default: true },
+    bandpass: { type: Boolean, default: true },
+    noise_reduction: { type: Number, default: 0.4 },
   },
   updated_by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 }, options);

@@ -1,13 +1,14 @@
 import multer from 'multer';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ApiError} from '../utils/apiError.js';
 import {uploadRoot} from '../services/audioStream.service.js';
 import {cleanupUploads} from '../services/adminUpload.service.js';
 fs.mkdirSync(uploadRoot,{recursive:true});
-const qbhRoot=fileURLToPath(new URL('../../../qbh_engine/',import.meta.url));
+const qbhRoot=process.env.VERCEL?path.join(os.tmpdir(),'sonara-qbh'):fileURLToPath(new URL('../../../qbh_engine/',import.meta.url));
 export const qbhCheckpointsDir=path.join(qbhRoot,'checkpoints');
 export const qbhLibraryDir=path.join(qbhRoot,'library');
 fs.mkdirSync(qbhCheckpointsDir,{recursive:true});
@@ -26,10 +27,15 @@ export const receivePlaylistCover=(req,res,next)=>coverReceiver(req,res,error=>{
   if(error)return fail(error);
   try{if(req.is('multipart/form-data')){for(const key of ['is_public','collaborative'])if(['true','false'].includes(req.body[key]))req.body[key]=req.body[key]==='true';if(typeof req.body.collaborator_ids==='string')req.body.collaborator_ids=JSON.parse(req.body.collaborator_ids);}next();}catch{return fail(new ApiError(400,'Metadata multipart không hợp lệ.'));}
 });
+const humAudioExts=new Set(['.mp3','.wav','.m4a','.ogg','.flac','.webm','.aac','.opus']);
 const humReceiver=multer({
   storage:multer.memoryStorage(),
   limits:{fileSize:15*1024*1024,files:1,fields:10},
-  fileFilter:(_req,file,cb)=>(file.mimetype.startsWith('audio/')||file.mimetype==='application/octet-stream')?cb(null,true):cb(new ApiError(400,'Tệp âm thanh hum không hợp lệ.'))
+  fileFilter:(_req,file,cb)=>{
+    const ext=path.extname(file.originalname||'').toLowerCase();
+    const ok=file.mimetype.startsWith('audio/')||file.mimetype==='application/octet-stream'||file.mimetype==='video/webm'||file.mimetype==='video/mp4'||humAudioExts.has(ext);
+    return ok?cb(null,true):cb(new ApiError(400,'Tệp âm thanh hum không hợp lệ.'));
+  },
 }).single('audio');
 export const receiveHumUpload=(req,res,next)=>humReceiver(req,res,error=>error?next(error):next());
 

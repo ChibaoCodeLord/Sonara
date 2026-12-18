@@ -83,6 +83,7 @@ qbh_engine/stems/
 qbh_engine/.cache/
 qbh_engine/feedback/
 qbh_engine/__pycache__/
+qbh_engine/*.zip
 *.pt
 *.pth
 *.npz
