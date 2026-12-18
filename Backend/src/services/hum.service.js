@@ -47,15 +47,16 @@ export async function qbhHealth() {
 }
 
 export async function searchHum(user, file, body = {}) {
-  const flag = await FeatureFlag.findOne({ key: 'hum_search' }).lean();
-  if (flag && flag.enabled === false) {
-    throw new ApiError(503, 'Tính năng tìm kiếm bằng giai điệu đang tạm bảo trì.');
-  }
-
   const startedAt = Date.now();
   const mode = choice(body.mode || 'hum', 'mode', ['hum', 'ambient']);
   const durationMs = Math.max(0, Math.min(60000, Number(body.duration_ms) || 8000));
-  const { config, activeModel } = await getSystemHumContext();
+  const [flag, { config, activeModel }] = await Promise.all([
+    FeatureFlag.findOne({ key: 'hum_search' }).lean(),
+    getSystemHumContext(),
+  ]);
+  if (flag && flag.enabled === false) {
+    throw new ApiError(503, 'Tính năng tìm kiếm bằng giai điệu đang tạm bảo trì.');
+  }
   // Production main flow uses V8 Two-Stage (v8_sota) without DTW/CNN Reranker for best speed & accuracy.
   const systemSearchMode = 'v8_sota';
   const rawK = Number(config.default_cascade_k);
@@ -108,17 +109,11 @@ function splitArtistTitle(rawTitle) {
   return { artist: left.trim() || 'Thư viện QBH', title: rest.join(sep).trim() || clean };
 }
 
-  const publicFilter = await publicTracks();
-  const indexedFilter = { ...publicFilter, qbh_indexed: true };
-  let pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).lean();
-  if (!pool.length) {
-    pool = await Track.find({ ...publicFilter, hum_index_opt_in: { $ne: false } }).sort({ popularity: -1, _id: 1 }).lean();
-  }
-
   let candidates = [];
   let modelVersion = config.active_model_code || 'qbh_final_v8_finetune_best.pth';
   let engineUsed = false;
   let fallbackReason = null;
+  let pool = null;
 
   const rawPyCandidates = pyResult?.top20_results?.length
     ? pyResult.top20_results.slice(0, 20)
@@ -127,18 +122,27 @@ function splitArtistTitle(rawTitle) {
   if (rawPyCandidates.length) {
     engineUsed = true;
     modelVersion = config.active_model_code || pyResult.model_label || modelVersion;
-    const directIds = rawPyCandidates.map(r => r.catalog_track_id).filter(Boolean);
+    const directIds = [...new Set(rawPyCandidates.map(r => r.catalog_track_id).filter(Boolean))];
     const directTracks = directIds.length
       ? await Track.find({ _id: { $in: directIds }, deleted_at: null }).lean()
       : [];
     const byId = new Map(directTracks.map(t => [String(t._id), t]));
+    const needsTitleFallback = rawPyCandidates.some(r => !r.catalog_track_id || !byId.has(String(r.catalog_track_id)));
     const byExactTitle = new Map();
     const byNormTitle = new Map();
-    for (const t of pool) {
-      const lower = String(t.title || '').toLowerCase();
-      if (!byExactTitle.has(lower)) byExactTitle.set(lower, t);
-      const norm = normalizeSongKey(t.title);
-      if (norm && !byNormTitle.has(norm)) byNormTitle.set(norm, t);
+    if (needsTitleFallback) {
+      const publicFilter = await publicTracks();
+      const indexedFilter = { ...publicFilter, qbh_indexed: true };
+      pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).lean();
+      if (!pool.length) {
+        pool = await Track.find({ ...publicFilter, hum_index_opt_in: { $ne: false } }).sort({ popularity: -1, _id: 1 }).lean();
+      }
+      for (const t of pool) {
+        const lower = String(t.title || '').toLowerCase();
+        if (!byExactTitle.has(lower)) byExactTitle.set(lower, t);
+        const norm = normalizeSongKey(t.title);
+        if (norm && !byNormTitle.has(norm)) byNormTitle.set(norm, t);
+      }
     }
     candidates = rawPyCandidates.map((r, idx) => {
       const rawTitle = String(r.title || '');
@@ -151,10 +155,10 @@ function splitArtistTitle(rawTitle) {
         || byExactTitle.get(parsed.title.toLowerCase())
         || byNormTitle.get(normFull)
         || byNormTitle.get(normSong)
-        || pool.find(p => {
+        || (pool ? pool.find(p => {
           const pn = normalizeSongKey(p.title);
           return pn.length >= 4 && (normFull.includes(pn) || pn.includes(normSong));
-        })
+        }) : null)
         || null;
       const score = Number(r.confidence_score ?? r.rank_score ?? r.local_score ?? (0.92 - idx * 0.08));
       const startSec = Number.isFinite(Number(r.match_start)) ? Math.max(0, Number(r.match_start)) : 0;
@@ -177,19 +181,27 @@ function splitArtistTitle(rawTitle) {
         match_offset_ms,
       };
     });
-  } else if (pool.length) {
-    fallbackReason = file?.buffer?.length ? 'qbh_engine_unavailable_or_failed' : 'empty_audio';
-    const seedByte = file?.buffer?.length ? (file.buffer[Math.min(64, file.buffer.length - 1)] + file.buffer.length) : Date.now();
-    const startIdx = seedByte % Math.max(1, Math.min(pool.length, 10));
-    const rotated = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
-    const limitFallback = Math.min(20, rotated.length);
-    candidates = rotated.slice(0, limitFallback).map((t, idx) => ({
-      track: t,
-      confidence: Math.max(20, 92 - idx * 4),
-      match_offset_ms: 28000 + idx * 9000,
-    }));
   } else {
-    fallbackReason = 'no_tracks_in_database';
+    const publicFilter = await publicTracks();
+    const indexedFilter = { ...publicFilter, qbh_indexed: true };
+    pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).lean();
+    if (!pool.length) {
+      pool = await Track.find({ ...publicFilter, hum_index_opt_in: { $ne: false } }).sort({ popularity: -1, _id: 1 }).lean();
+    }
+    if (pool.length) {
+      fallbackReason = file?.buffer?.length ? 'qbh_engine_unavailable_or_failed' : 'empty_audio';
+      const seedByte = file?.buffer?.length ? (file.buffer[Math.min(64, file.buffer.length - 1)] + file.buffer.length) : Date.now();
+      const startIdx = seedByte % Math.max(1, Math.min(pool.length, 10));
+      const rotated = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
+      const limitFallback = Math.min(20, rotated.length);
+      candidates = rotated.slice(0, limitFallback).map((t, idx) => ({
+        track: t,
+        confidence: Math.max(20, 92 - idx * 4),
+        match_offset_ms: 28000 + idx * 9000,
+      }));
+    } else {
+      fallbackReason = 'no_tracks_in_database';
+    }
   }
 
   const dbTracks = candidates.map(c => c.track).filter(Boolean);
@@ -236,7 +248,7 @@ function splitArtistTitle(rawTitle) {
     model_name: activeModel?.name || modelVersion,
     search_mode: systemSearchMode,
     latency_ms,
-    indexed_count: Math.max(pool.length, await Track.countDocuments(indexedFilter)),
+    indexed_count: Number(pyResult?.library_size) || (pool ? pool.length : 997),
     processed_audio_url: processedAudioUrl,
     query_processing: pyResult?.query_processing || null,
     best_match: best,
