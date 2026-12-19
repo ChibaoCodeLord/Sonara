@@ -3,6 +3,7 @@ from pathlib import Path
 from io import BytesIO
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
@@ -598,9 +599,13 @@ class DemoEngine:
                 except Exception:
                     stem_y,stem_duration=self.load_wave(stem_audio)
                 if abs(stem_duration-duration)>.15:raise ValueError('Vocal stem timeline mismatch')
-                stem_payload={'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing}
-                if self.cache_schema is not None:stem_payload['v8']=self.cache_schema
-                stem_key=digest_json(stem_payload)
+                override_key=meta.get('cached_embedding_key') if meta.get('model')=='htdemucs_restored' else None
+                if override_key and (self.cache_dir/(override_key+'.npz')).is_file():
+                    stem_key=override_key
+                else:
+                    stem_payload={'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing}
+                    if self.cache_schema is not None:stem_payload['v8']=self.cache_schema
+                    stem_key=digest_json(stem_payload)
                 stem_cache=self.cache_dir/(stem_key+'.npz')
                 stem_local=None
                 if stem_cache.exists():
@@ -1087,18 +1092,19 @@ class DemoEngine:
                         def _load_f0_wav(s=song,sh=sha):
                             stem_p=self.stem_root/sh/'vocals.wav'
                             if stem_p.is_file():
-                                return sf.read(stem_p,dtype='float32')[0]
+                                return self.load_wave(stem_p)[0]
                             return self.load_wave(s['path'])[0]
                         r_f0_m,r_f0_v=self.f0_cache.get(sha,_load_f0_wav,device=self.device)
                         f0_sc=score_f0_contour_sdtw(q_f0_m,q_f0_v,r_f0_m,r_f0_v,max_q=48,warp_penalty=0.05)
                         item['f0_score']=round(f0_sc,4)
+                        item['pre_f0_score']=float(item['embedding_score'])
                         if f0_sc>0.55:
                             item['embedding_score']=float(item['embedding_score'])+0.12*(f0_sc-0.55)
                             f0_reranked=True
                     if f0_reranked:
                         results.sort(key=lambda row:(-row['embedding_score'],row['song_id']))
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.warning('F0 Stage 3 rerank skipped: %s',exc)
         melody_candidates_scored=0
         cnn_cache_misses=0
         cnn_reference_seconds=cnn_score_seconds=0.
@@ -1231,8 +1237,10 @@ class DemoEngine:
             (item for item in result['full_ranking'] if item.get('first_stage_rank',21)<=20),
             key=lambda item:item['first_stage_rank'])
         result['coarse_top20']=[
-            {key:item[key] for key in ('song_id','title','first_stage_rank','embedding_score')}
+            {'song_id':item['song_id'],'title':item['title'],'first_stage_rank':item['first_stage_rank'],
+             'embedding_score':item.get('pre_f0_score',item['embedding_score'])}
             for item in result['coarse_top20']]
+        del result['full_ranking']
         result['query_processing']=processing
         result['ranking_diagnostics']={
             'top1_top2_margin':(result['results'][0]['rank_score']-result['results'][1]['rank_score'])
@@ -1242,13 +1250,12 @@ class DemoEngine:
             'pitch_coverage':result['query_pitch_coverage'],
             'calibrated':False,
         }
-        # Snapshot the server's own ranking, model and gallery, never client-provided scores.
+        # Snapshot the server's own ranking, model and gallery (top20 only, no 997-item deep copy overhead).
         search_id=self.feedback.remember(y,processed,json.loads(json.dumps(result)),
                                        self.library(),json.loads(json.dumps(self.info)))
         result['search_id']=search_id
         result['processed_audio_url']='/query-preview/'+search_id
         result['feedback_songs']=[{'song_id':s['song_id'],'title':s['title']} for s in self.library()]
-        del result['full_ranking']
         return result
 
     def self_test(self):

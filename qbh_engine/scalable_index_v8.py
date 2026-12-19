@@ -270,7 +270,7 @@ def score_v8_batch_torch(
     lengths: Sequence[int] = (8, 16),
     local_frames: int = 41,
     slope_tables: Optional[Dict[int, Tuple[int, List[List[int]]]]] = None,
-    chunk_batch_size: int = 24,
+    chunk_batch_size: int = 36,
 ) -> List[Tuple[float, float, float, float, float, float, int]]:
     """Batched GPU Stage-2 scoring matching `score_v8_pair_torch` with minimal kernel launches."""
     assert torch is not None
@@ -473,9 +473,9 @@ class ScalableTwoStageIndex:
             try:
                 free_vram, total_vram = torch.cuda.mem_get_info()
                 if total_vram <= int(6.5 * 1024 ** 3):
-                    # Reserve ~1.7 GB for PyTorch/desktop/long-query batch ops; split rest safely across mix & vocal.
-                    usable = max(512 * 1024 * 1024, int(free_vram) - int(1.7 * 1024 ** 3))
-                    max_cuda_bytes = min(500 * 1024 * 1024, usable // 2)
+                    # Reserve ~1.0 GB for PyTorch/desktop/long-query batch ops; split rest safely across mix & vocal.
+                    usable = max(512 * 1024 * 1024, int(free_vram) - int(1.0 * 1024 ** 3))
+                    max_cuda_bytes = min(1100 * 1024 * 1024, usable // 2)
                 else:
                     max_cuda_bytes = min(2048 * 1024 * 1024, max(512 * 1024 * 1024, int(total_vram * 0.20)))
             except Exception:
