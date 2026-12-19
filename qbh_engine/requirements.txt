@@ -1,0 +1,9 @@
+# CPU PyTorch is installed first from the official PyTorch wheel index.
+torch==2.8.0
+numpy>=1.26,<3
+scipy>=1.11,<2
+soundfile>=0.12,<1
+librosa==0.11.0
+numba>=0.60,<1
+typeguard==2.13.3
+faiss-cpu>=1.8,<2

@@ -1,0 +1,44 @@
+{
+  "name": "sonara-backend",
+  "version": "1.0.0",
+  "description": "Backend REST API cho ứng dụng âm nhạc Sonara",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "dev:all": "node ../scripts/dev-all.mjs",
+    "start": "node src/server.js",
+    "media": "node src/mediaServer.js",
+    "db:init": "node scripts/initDb.js",
+    "db:migrate:core:check": "node scripts/migrate-core.mjs",
+    "db:migrate:core": "node scripts/migrate-core.mjs --apply",
+    "admin:create": "node scripts/create-admin.mjs",
+    "seed:roles": "node scripts/seed-all-roles.mjs",
+    "catalog:cloudinary": "node scripts/import-cloudinary-catalog.mjs",
+    "test": "node --check src/server.js src/app.js src/mediaServer.js",
+    "test:api": "node ../scripts/test-api.mjs"
+  },
+  "keywords": [
+    "nodejs",
+    "express",
+    "mongodb",
+    "streaming",
+    "sonara"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.2",
+    "morgan": "^1.10.0",
+    "multer": "^1.4.5-lts.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
+}
