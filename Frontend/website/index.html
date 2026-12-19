@@ -1,27 +1,33 @@
 <!doctype html>
-<html lang="vi">
+<html lang="vi" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <script>
       (() => {
-        let preference = 'system';
-        try { const saved = localStorage.getItem('sonara-theme'); if (['light', 'dark', 'system'].includes(saved)) preference = saved; } catch { /* Use the device preference when storage is unavailable. */ }
+        let preference = 'dark';
+        try {
+          const saved = localStorage.getItem('sonara-theme');
+          if (['light', 'dark', 'system'].includes(saved)) preference = saved;
+        } catch {}
         const dark = preference === 'dark' || (preference === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.classList.toggle('dark', dark);
         document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
       })();
     </script>
-    <style>html{background:#0a0c10;color:#f1f5f9}html[data-theme="light"]{background:#f5f6fa;color:#182033}</style>
+    <style>
+      html { background: #131213; color: #F2EFEA; }
+      html[data-theme="light"] { background: #FAF7F4; color: #131213; }
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Sonara - Nền tảng âm nhạc trực tuyến chất lượng cao Hi-Res Lossless và nhận diện giai điệu AI Hum-to-Search độc quyền." />
-    <title>Sonara - Âm Nhạc Trực Tuyến & AI Hum-to-Search</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23E11D48'><rect width='24' height='24' rx='6' fill='%239A1B2F'/><path d='M6 10v4M9 7v10M12 4v16M15 7v10M18 10v4' stroke='white' stroke-width='2' stroke-linecap='round'/></svg>" />
+    <meta name="description" content="Sonara — Ngân nga một đoạn, tìm ra bài hát. Nền tảng nghe nhạc trực tuyến dành cho thị trường Việt Nam." />
+    <title>Sonara — Ngân nga một đoạn, tìm ra bài hát</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23131213'/><path d='M16.2 9.8c-2.6 0-4.4 1.3-4.4 3.3 0 2.1 1.7 2.9 4 3.4 1.7.4 2.4.8 2.4 1.7 0 1-.9 1.6-2.4 1.6-1.4 0-2.6-.6-3.3-1.5l-1.9 1.7c1.1 1.4 2.9 2.2 5.1 2.2 3.1 0 5-1.5 5-3.9 0-2.2-1.5-3.1-4.1-3.6-1.6-.3-2.3-.7-2.3-1.5 0-.8.8-1.3 1.9-1.3 1.2 0 2.1.4 2.8 1.2l1.8-1.6c-1.1-1.1-2.6-1.7-4.6-1.7z' fill='%23F2EFEA'/><circle cx='23.5' cy='21.5' r='2.5' fill='%23E5383B'/></svg>" />
   </head>
-  <body class="bg-sonara-base text-sonara-text font-sans antialiased selection:bg-rose-600 selection:text-white overflow-hidden">
+  <body class="bg-sonara-base text-sonara-text font-sans antialiased selection:bg-[#E5383B] selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

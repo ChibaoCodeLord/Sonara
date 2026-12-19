@@ -6,14 +6,17 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon src/server.js",
+    "dev:all": "node ../scripts/dev-all.mjs",
     "start": "node src/server.js",
     "media": "node src/mediaServer.js",
     "db:init": "node scripts/initDb.js",
     "db:migrate:core:check": "node scripts/migrate-core.mjs",
     "db:migrate:core": "node scripts/migrate-core.mjs --apply",
     "admin:create": "node scripts/create-admin.mjs",
+    "seed:roles": "node scripts/seed-all-roles.mjs",
     "catalog:cloudinary": "node scripts/import-cloudinary-catalog.mjs",
-    "test": "node --check src/server.js src/app.js src/mediaServer.js"
+    "test": "node --check src/server.js src/app.js src/mediaServer.js",
+    "test:api": "node ../scripts/test-api.mjs"
   },
   "keywords": [
     "nodejs",

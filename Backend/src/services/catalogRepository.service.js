@@ -53,16 +53,16 @@ export async function saveMusicBrainzYouTubeMatch(id, match, models = defaultMod
 }
 
 export function toWebsiteTrack(track) {
-  if (track.source_key && track.catalog_metadata) {
-    const m = track.catalog_metadata;
-    const source = track.catalog_source;
+  if (track.source_key || track.catalog_metadata || track.catalog_source === 'local' || (!track.spotify_id && !track.musicbrainz_id && !track.archive_id && !track.audius_id)) {
+    const m = track.catalog_metadata || {};
+    const source = track.catalog_source || 'local';
     const full = Boolean(track.audio_url);
     const preview = Boolean(track.preview_url);
     return {
       id: `catalog_${track._id}`, databaseId: String(track._id), title: track.title,
-      artist: (m.artists || []).map(a => a.name).join(', ') || 'Chưa có thông tin nghệ sĩ',
+      artist: (m.artists || []).map(a => a.name).join(', ') || track.artist || 'Chưa có thông tin nghệ sĩ',
       artists: (m.artists || []).map(a => ({ id: `artist_${source}_${a.id}`, sourceId: a.id, name: a.name, imageUrl: a.image_url || '' })),
-      album: m.album?.title || '', albumSourceId: m.album?.id || null,
+      album: m.album?.title || track.album || '', albumSourceId: m.album?.id || null,
       albumInfo: m.album ? { ...m.album, id: `album_${source}_${m.album.id}`, sourceId: m.album.id } : null,
       genre: track.genre || '', coverUrl: track.cover_url || '/images/catalog-placeholder.svg',
       durationSeconds: track.duration_ms ? track.duration_ms / 1000 : 0,
@@ -79,37 +79,48 @@ export function toWebsiteTrack(track) {
   }
   if (track.catalog_source === 'archive') {
     const metadata = track.archive_metadata || {};
+    const full = Boolean(track.audio_url);
+    const preview = Boolean(track.preview_url);
     return {
-      id: `archive_${track.archive_id}`, databaseId: String(track._id), title: track.title, artist: metadata.artist,
+      id: `archive_${track.archive_id || track._id}`, databaseId: String(track._id), title: track.title, artist: metadata.artist || 'Archive',
       album: metadata.album, genre: track.genre, coverUrl: track.cover_url || '/images/catalog-placeholder.svg',
       durationSeconds: track.duration_ms / 1000, provider: 'archive', audioUrl: track.audio_url,
+      playbackKind: full ? 'full' : preview ? 'preview' : 'metadata', canPlay: full,
       region: metadata.region || 'INTL', metadataSource: 'archive', metadataUrl: metadata.item_url,
       sourceUrl: metadata.item_url, licenseUrl: metadata.license_url, licenseLabel: metadata.license_label,
       collection: metadata.collection, audioFormat: metadata.format, fetchedAt: metadata.fetched_at,
       isLossless: /flac|wav/i.test(metadata.file_name || ''), lyrics: []
     };
   }
-  if (track.catalog_source === 'audius') return {
-    id: `audius_${track.audius_id}`, databaseId: String(track._id), title: track.title, artist: track.audius_metadata?.artist || 'Audius',
-    album: 'Audius', genre: track.genre, coverUrl: track.cover_url || '/images/catalog-placeholder.svg',
-    durationSeconds: track.duration_ms / 1000, provider: 'audius', audioUrl: track.audio_url,
-    region: track.audius_metadata?.region || 'INTL', metadataSource: 'audius', metadataUrl: track.audius_metadata?.url,
-    sourceUrl: track.audius_metadata?.url, isLossless: false, lyrics: []
-  };
+  if (track.catalog_source === 'audius') {
+    const full = Boolean(track.audio_url);
+    const preview = Boolean(track.preview_url);
+    return {
+      id: `audius_${track.audius_id || track._id}`, databaseId: String(track._id), title: track.title, artist: track.audius_metadata?.artist || 'Audius',
+      album: 'Audius', genre: track.genre, coverUrl: track.cover_url || '/images/catalog-placeholder.svg',
+      durationSeconds: track.duration_ms / 1000, provider: 'audius', audioUrl: track.audio_url,
+      playbackKind: full ? 'full' : preview ? 'preview' : 'metadata', canPlay: full,
+      region: track.audius_metadata?.region || 'INTL', metadataSource: 'audius', metadataUrl: track.audius_metadata?.url,
+      sourceUrl: track.audius_metadata?.url, isLossless: false, lyrics: []
+    };
+  }
   const matched = track.youtube?.status === 'matched';
   const nativeAudio = Boolean(track.audio_url && (!track.audio_cache?.source_url || track.audio_cache.source_url === track.youtube?.url));
   const source = track.catalog_source === 'musicbrainz' ? 'musicbrainz' : 'spotify';
   const metadata = track.musicbrainz_metadata || track.spotify_metadata;
-  const sourceId = source === 'musicbrainz' ? track.musicbrainz_id : track.spotify_id;
+  const sourceId = (source === 'musicbrainz' ? track.musicbrainz_id : track.spotify_id) || track._id;
   const metadataUrl = source === 'musicbrainz' ? track.musicbrainz_url : track.spotify_url;
+  const full = Boolean(nativeAudio || (matched && track.youtube?.playback_status !== 'blocked'));
+  const playbackKind = nativeAudio ? 'full' : matched ? 'full' : 'metadata';
   return {
     id: `${source}_${sourceId}`, databaseId: String(track._id), ...(source === 'musicbrainz' ? { musicbrainzId: sourceId, musicbrainzUrl: metadataUrl } : { spotifyId: sourceId, spotifyUrl: metadataUrl }),
-    title: track.title, artist: (metadata?.artists || []).map(artist => artist.name).join(', '),
+    title: track.title, artist: (metadata?.artists || []).map(artist => artist.name).join(', ') || 'Chưa có thông tin nghệ sĩ',
     album: metadata?.album?.title || '', coverUrl: track.cover_url || (matched ? `https://i.ytimg.com/vi/${track.youtube.video_id}/hqdefault.jpg` : '/images/catalog-placeholder.svg'),
     duration: matched ? track.youtube.duration_seconds : track.duration_ms / 1000,
     durationSeconds: nativeAudio ? track.audio_cache?.duration_seconds || track.duration_ms / 1000 : matched ? track.youtube.duration_seconds : track.duration_ms / 1000,
     durationText: '', region: metadata?.region || 'INTL',
     provider: nativeAudio ? 'audio' : matched ? 'youtube' : source, ...(nativeAudio ? { audioUrl: track.audio_url } : {}), metadataSource: source, metadataUrl,
+    playbackKind, canPlay: full,
     fetchedAt: metadata?.fetched_at,
     sourceUrl: matched ? track.youtube.url : metadataUrl,
     ...(matched ? { youtubeId: track.youtube.video_id, channelTitle: track.youtube.channel_title, ...(nativeAudio ? {} : { embedCheck: { status: track.youtube.playback_status === 'blocked' ? 'blocked' : track.youtube.playback_status === 'available' ? 'available' : 'unverified', checkedAt: track.youtube.playback_checked_at || track.youtube.checked_at } }) } : {}),

@@ -9,5 +9,6 @@ router.post('/refresh-token', rateLimit({ limit: 30 }), controller.refresh);
 router.get('/me', protect, controller.getMe);
 router.post('/logout', protect, controller.logout);
 router.patch('/profile', protect, controller.updateProfile);
+router.post('/onboarding', protect, controller.completeOnboarding);
 router.post('/change-password', protect, rateLimit({ limit: 5 }), controller.changePassword);
 export default router;

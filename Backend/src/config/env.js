@@ -14,7 +14,7 @@ export const ENV = {
   JWT_SECRET: process.env.JWT_SECRET || 'sonara_secret_key_default',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '1h',
   REFRESH_TOKEN_DAYS: positive('AUTH_REFRESH_DAYS',30),
-  API_RATE_LIMIT: positive('API_RATE_LIMIT',100),
+  API_RATE_LIMIT: positive('API_RATE_LIMIT', (process.env.NODE_ENV || 'development') === 'production' ? 100 : 3000),
   TRUST_PROXY: trustProxy&&trustProxy!=='false'?Number(trustProxy):false,
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
 };

@@ -1,14 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Search,
-  Mic,
-  Crown,
-  Bell,
-  Menu
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Mic, Bell, Menu } from 'lucide-react';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useAppStore } from '../../store/useAppStore';
 import { AccountMenu } from './AccountMenu';
@@ -18,14 +10,31 @@ import { ThemeToggle } from '../ui/ThemeControl';
 export function Topbar({ isNavOpen, onOpenNav }) {
   const { tracks: songsData, artists: artistsData } = useCatalogEntities();
   const navigate = useNavigate();
-  const toggleHumModal = usePlayerStore((s) => s.toggleHumModal);
+  const toggleHumModal = usePlayerStore(s => s.toggleHumModal);
   const openDialog = useAppStore(s => s.openDialog);
   const notifications = useAppStore(s => s.notifications);
+  const addSearchHistory = useAppStore(s => s.addSearchHistory);
   const [searchTerm, setSearchTerm] = useState('');
+  const [focused, setFocused] = useState(false);
 
-  const handleSearchSubmit = (e) => {
+  const suggestions = searchTerm.trim()
+    ? [
+        ...songsData
+          .filter(s => `${s.title} ${s.artist}`.toLowerCase().includes(searchTerm.trim().toLowerCase()))
+          .slice(0, 4)
+          .map(s => ({ label: s.title, sub: s.artist, query: s.title })),
+        ...artistsData
+          .filter(a => a.name.toLowerCase().includes(searchTerm.trim().toLowerCase()))
+          .slice(0, 2)
+          .map(a => ({ label: a.name, sub: 'Nghệ sĩ', query: a.name })),
+      ]
+    : [];
+
+  const handleSearchSubmit = e => {
     e.preventDefault();
+    setFocused(false);
     if (searchTerm.trim()) {
+      addSearchHistory(searchTerm.trim());
       navigate(`/search?q=${encodeURIComponent(searchTerm.trim())}`);
     } else {
       navigate('/search');
@@ -33,71 +42,101 @@ export function Topbar({ isNavOpen, onOpenNav }) {
   };
 
   return (
-    <header className="h-16 gap-3 px-3 sm:px-6 xl:px-8 bg-sonara-base/80 backdrop-blur-md border-b border-sonara-border/50 flex items-center justify-between shrink-0 z-10">
-      {/* Left: Navigation Buttons & Search Input */}
-      <div className="flex min-w-0 items-center gap-3 flex-1 max-w-xl">
-        <button onClick={onOpenNav} aria-label="Mở menu" aria-expanded={isNavOpen} aria-controls="main-navigation" className="p-2 shrink-0 lg:hidden"><Menu className="w-5 h-5" /></button>
-        <div className="hidden md:flex items-center gap-1.5 shrink-0">
+    <header className="h-16 gap-3 px-4 sm:px-6 bg-sonara-base border-b border-sonara-border flex items-center justify-between shrink-0 z-20">
+      {/* Left: Navigation & Search + Prominent Hum Button */}
+      <div className="flex min-w-0 items-center gap-2.5 flex-1 max-w-2xl">
+        <button
+          type="button"
+          onClick={onOpenNav}
+          aria-label="Mở menu"
+          aria-expanded={isNavOpen}
+          aria-controls="main-navigation"
+          className="ui-icon-button lg:hidden"
+        >
+          <Menu size={20} strokeWidth={1.5} />
+        </button>
+
+        <div className="hidden md:flex items-center gap-1 shrink-0">
           <button
+            type="button"
             onClick={() => navigate(-1)}
-            className="w-8 h-8 rounded-full bg-sonara-field/80 hover:bg-sonara-elevated text-sonara-secondary hover:text-sonara-text flex items-center justify-center border border-sonara-overlay/5 transition-colors"
+            className="w-9 h-9 rounded-[10px] bg-sonara-surface hover:bg-sonara-elevated text-sonara-secondary hover:text-sonara-text flex items-center justify-center border border-sonara-border transition-colors"
             title="Quay lại"
+            aria-label="Quay lại"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft size={18} strokeWidth={1.5} />
           </button>
           <button
+            type="button"
             onClick={() => navigate(1)}
-            className="w-8 h-8 rounded-full bg-sonara-field/80 hover:bg-sonara-elevated text-sonara-secondary hover:text-sonara-text flex items-center justify-center border border-sonara-overlay/5 transition-colors"
+            className="w-9 h-9 rounded-[10px] bg-sonara-surface hover:bg-sonara-elevated text-sonara-secondary hover:text-sonara-text flex items-center justify-center border border-sonara-border transition-colors"
             title="Đi tiếp"
+            aria-label="Đi tiếp"
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight size={18} strokeWidth={1.5} />
           </button>
         </div>
 
-        {/* Global Search Input */}
         <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-0" role="search">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-sonara-muted pointer-events-none" />
+          <Search size={16} strokeWidth={1.5} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sonara-subtext pointer-events-none" />
           <input
             type="text"
-            list="global-search-suggestions"
-            aria-label="Tìm bài hát, nghệ sĩ, giai điệu"
+            aria-label="Tìm bài hát, nghệ sĩ, lời bài hát"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Tìm bài hát, nghệ sĩ, giai điệu..."
-            className="w-full h-10 pl-10 pr-3 sm:pr-10 rounded-full bg-sonara-field/90 border border-sonara-border focus:border-rose-500/70 focus:outline-none focus:ring-1 focus:ring-rose-500/40 text-xs sm:text-sm text-sonara-text placeholder:text-sonara-subtext transition-all"
+            onFocus={() => setFocused(true)}
+            onBlur={() => setTimeout(() => setFocused(false), 150)}
+            onChange={e => setSearchTerm(e.target.value)}
+            placeholder="Tìm bài hát, nghệ sĩ hoặc lời…"
+            className="w-full h-11 pl-10 pr-24 rounded-[10px] bg-sonara-surface border border-sonara-border focus:border-[#E5383B] focus:outline-none text-[14px] text-sonara-text placeholder:text-sonara-subtext transition-colors"
           />
-          <datalist id="global-search-suggestions">{songsData.map(song => <option key={song.id} value={song.title}>{song.artist}</option>)}{artistsData.map(artist => <option key={artist.id} value={artist.name}>Nghệ sĩ</option>)}</datalist>
+
           <button
             type="button"
             onClick={() => toggleHumModal(true)}
-            className="hidden sm:block absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-sonara-muted hover:text-sonara-link hover:bg-sonara-overlay/5 transition-colors"
-            title="Nhận diện bằng AI Hum"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-[8px] bg-[#E5383B] hover:bg-[#F04F52] active:bg-[#C92C30] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+            title="Ngân nga một đoạn, tìm ra bài hát"
           >
-            <Mic className="w-4 h-4" />
+            <Mic size={14} strokeWidth={1.75} />
+            <span className="hidden sm:inline">Hum</span>
           </button>
+
+          {focused && suggestions.length > 0 && (
+            <div className="absolute left-0 right-0 top-[calc(100%+6px)] rounded-[10px] bg-sonara-elevated border border-sonara-border p-1.5 z-50">
+              {suggestions.map((item, idx) => (
+                <button
+                  key={`${item.label}-${idx}`}
+                  type="button"
+                  onMouseDown={() => {
+                    setSearchTerm(item.query);
+                    addSearchHistory(item.query);
+                    navigate(`/search?q=${encodeURIComponent(item.query)}`);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] text-left hover:bg-sonara-surface transition-colors"
+                >
+                  <span className="text-[13px] font-medium truncate">{item.label}</span>
+                  <span className="text-[11px] text-sonara-subtext shrink-0">{item.sub}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </form>
       </div>
 
-      {/* Right: VIP Badge, Notifications, User Profile */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Right: Theme, Notifications, Account */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <ThemeToggle />
         <button
-          onClick={() => navigate('/premium')}
-          className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-500/20 to-rose-500/20 text-sonara-warning border border-amber-500/30 hover:border-amber-400/50 transition-all shadow-sm"
-        >
-          <Crown className="w-3.5 h-3.5 text-sonara-warning" />
-          <span>Gói VIP Lossless</span>
-        </button>
-
-        <button
+          type="button"
           onClick={() => openDialog('notifications')}
-          className="hidden sm:inline-flex p-2 text-sonara-muted hover:text-sonara-text rounded-full hover:bg-sonara-overlay/5 transition-colors relative"
+          className="ui-icon-button relative"
           title="Thông báo"
+          aria-label="Thông báo"
         >
-          <Bell className="w-4 h-4" />
-          {notifications.some(item => !item.read) && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500" />}
+          <Bell size={18} strokeWidth={1.5} />
+          {notifications.some(item => !item.read) && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#E5383B]" aria-hidden="true" />
+          )}
         </button>
-
         <AccountMenu />
       </div>
     </header>

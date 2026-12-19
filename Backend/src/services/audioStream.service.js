@@ -1,12 +1,13 @@
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import {ApiError} from '../utils/apiError.js';
 import {localAudioPath} from './youtubeBulk.service.js';
 
-export const uploadRoot=fileURLToPath(new URL('../../uploads/',import.meta.url));
-export const catalogAudioRoot=fileURLToPath(new URL('../../temp/catalog-audio-library/',import.meta.url));
+export const uploadRoot=process.env.VERCEL?path.join(os.tmpdir(),'sonara-uploads'):fileURLToPath(new URL('../../uploads/',import.meta.url));
+export const catalogAudioRoot=process.env.VERCEL?path.join(os.tmpdir(),'sonara-catalog-audio'):fileURLToPath(new URL('../../temp/catalog-audio-library/',import.meta.url));
 export const safeFileName=name=>typeof name==='string'&&/^[a-z\d][a-z\d._-]*$/i.test(name)&&!name.includes('..');
 export function containedFile(root,name){
   if(!safeFileName(name))throw new ApiError(404,'Không tìm thấy file âm thanh.');

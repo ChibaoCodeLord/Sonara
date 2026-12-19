@@ -2,7 +2,8 @@
 import React,{createContext,useContext,useEffect,useState,useCallback,useRef,useId} from 'react';
 import {Link,useSearchParams,useBlocker,useBeforeUnload} from 'react-router-dom';
 import {AlertCircle,ArrowLeft,ArrowRight,RefreshCw,Search,CheckCircle2,X,Music2} from 'lucide-react';
-import {api,currentUser,subscribe,refresh} from './api';
+import {api as apiCall,currentUser,subscribe,refresh} from './api';
+export const api=apiCall;
 export const SessionContext=createContext(null);
 export function SessionProvider({children}){const[user,setUser]=useState(currentUser),[loading,setLoading]=useState(true);useEffect(()=>{const stop=subscribe(setUser);let live=true;refresh().catch(()=>{}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;stop();};},[]);return <SessionContext.Provider value={{user,loading,setUser}}>{children}</SessionContext.Provider>;}
 export const useSession=()=>useContext(SessionContext);
@@ -23,7 +24,7 @@ export function Badge({status}){return <span className={'ad-badge '+(status||'un
 export const formatDate=value=>value?new Date(value).toLocaleString('vi-VN'):'—';
 export const formatBytes=value=>value===null||value===undefined?'—':value>1073741824?(value/1073741824).toFixed(1)+' GB':value>1048576?(value/1048576).toFixed(1)+' MB':value+' B';
 export const duration=ms=>ms>0?`${Math.floor(ms/60000)}:${String(Math.round(ms/1000)%60).padStart(2,'0')}`:'Chưa rõ';
-export function Table({columns,rows,rowKey=row=>row.id||row._id,empty}){if(!rows?.length)return <Empty text={empty}/>;return <div className="ad-table-wrap" tabIndex={0} aria-label="Bảng dữ liệu có thể cuộn ngang"><table className="ad-table"><thead><tr>{columns.map(c=><th key={c.key} scope="col">{c.label}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={rowKey(row)}>{columns.map(c=><td key={c.key}>{c.render?c.render(row):row[c.key]??'—'}</td>)}</tr>)}</tbody></table></div>;}
+export function Table({columns,rows,rowKey=row=>row.id||row._id,empty}){if(!rows?.length)return <Empty text={empty}/>;return <div className="ad-table-wrap" tabIndex={0} aria-label="Bảng dữ liệu có thể cuộn ngang"><table className="ad-table"><thead><tr>{columns.map(c=><th key={c.key} scope="col" className={c.className||''} style={{...(c.width?{width:c.width}:{}),...(c.align?{textAlign:c.align}:{})}}>{c.label}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={rowKey(row)}>{columns.map(c=><td key={c.key} className={c.className||''} style={{...(c.width?{width:c.width}:{}),...(c.align?{textAlign:c.align}:{})}}>{c.render?c.render(row):row[c.key]??'—'}</td>)}</tr>)}</tbody></table></div>;}
 export function Pager({pagination,onPage}){if(!pagination)return null;const {page,totalPages,total,limit}=pagination;return <div className="ad-pager"><span>{total?`${(page-1)*limit+1}–${Math.min(page*limit,total)}`:'0'} / {total.toLocaleString('vi-VN')} bản ghi</span><div><Button aria-label="Trang trước" disabled={page<=1} onClick={()=>onPage(page-1)}><ArrowLeft size={16}/></Button><span>Trang {page} / {Math.max(1,totalPages)}</span><Button aria-label="Trang sau" disabled={page>=totalPages} onClick={()=>onPage(page+1)}><ArrowRight size={16}/></Button></div></div>;}
 export function useFilters(defaults={}){const[p,setP]=useSearchParams();const set=(key,value)=>setP(prev=>{const next=new URLSearchParams(prev);if(value===''||value===undefined)next.delete(key);else next.set(key,String(value));if(key!=='page')next.delete('page');return next;});const query=new URLSearchParams(defaults);for(const[k,v]of p)query.set(k,v);return {p,set,query:query.toString()};}
 // oxlint-disable-next-line react/set-state-in-effect -- Synchronize the draft with URL navigation and browser back.

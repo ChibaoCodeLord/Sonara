@@ -5,6 +5,7 @@ const key = 'sonara-theme';
 const valid = value => ['light', 'dark', 'system'].includes(value);
 const systemDark = () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
 export const resolveTheme = (preference, dark = systemDark()) => preference === 'dark' || (preference !== 'light' && dark) ? 'dark' : 'light';
+
 function apply(preference) {
   const resolved = resolveTheme(preference);
   if (typeof document !== 'undefined') {
@@ -14,10 +15,13 @@ function apply(preference) {
   }
   return resolved;
 }
+
 const saved = browserStorage.getItem(key);
-const initial = valid(saved) ? saved : 'system';
+const initial = valid(saved) ? saved : 'dark';
+
 export const useThemeStore = create((set, get) => ({
-  preference: initial, resolved: resolveTheme(initial),
+  preference: initial,
+  resolved: resolveTheme(initial),
   setPreference: preference => {
     if (!valid(preference)) return;
     browserStorage.setItem(key, preference);
@@ -25,7 +29,10 @@ export const useThemeStore = create((set, get) => ({
   },
   toggle: () => get().setPreference(get().resolved === 'dark' ? 'light' : 'dark'),
   sync: () => set({ resolved: apply(get().preference) }),
-  receive: value => { const preference = valid(value) ? value : 'system'; set({ preference, resolved: apply(preference) }); }
+  receive: value => {
+    const preference = valid(value) ? value : 'dark';
+    set({ preference, resolved: apply(preference) });
+  }
 }));
 
 export function watchTheme() {
@@ -35,5 +42,8 @@ export function watchTheme() {
   const onStorage = event => { if (event.key === key || event.key === null) useThemeStore.getState().receive(event.newValue); };
   media.addEventListener('change', onSystem);
   window.addEventListener('storage', onStorage);
-  return () => { media.removeEventListener('change', onSystem); window.removeEventListener('storage', onStorage); };
+  return () => {
+    media.removeEventListener('change', onSystem);
+    window.removeEventListener('storage', onStorage);
+  };
 }
