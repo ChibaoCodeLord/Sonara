@@ -24,7 +24,7 @@ const followedArtistSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 // Ràng buộc duy nhất: Một user chỉ follow 1 artist 1 lần

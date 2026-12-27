@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Music2, RefreshCw, WifiOff, AlertTriangle } from 'lucide-react';
-import { isTemporaryStorage } from '../../utils/browserStorage';
+import { isTemporaryStorage } from '../../lib/browserStorage';
 import { SkeletonCard } from './DesignPrimitives';
 
 export function PageHeading({ eyebrow, title, description, children }) {

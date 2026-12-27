@@ -4,14 +4,14 @@ import {
   Plus, FolderPlus, Grid2X2, List, Heart, Play, Folder, Search,
   Music2, Import, History, Flame, Mic, Trash2
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
 import { podcastsData, findEpisode } from '../data/catalog';
 import { viPodcastShows } from '../data/viSeedData';
 import { TrackRow } from '../components/ui/TrackRow';
 import { PageHeading, SectionHeading, ContentCard, EmptyState } from '../components/ui/Screen';
-import { apiRequest } from '../utils/apiClient';
+import { apiRequest } from '../lib/apiClient';
 import { formatTime } from '../utils/formatters';
 
 const allShows = [...viPodcastShows, ...podcastsData];
@@ -287,7 +287,8 @@ export function LibraryPage() {
                     <div className="min-w-0 flex-1">
                       <p className="text-[14px] font-semibold truncate">{entry.title}</p>
                       <p className="text-[12px] text-sonara-secondary truncate">
-                        {entry.artist} · <span className="font-mono">Độ khớp {entry.confidence || 90}%</span>
+                        {entry.artist}
+                        {Number.isFinite(entry.confidence) && <span className="font-mono"> · Điểm tương đồng {entry.confidence}/100</span>}
                         {entry.matchOffsetMs ? ` · Đoạn ${formatTime(Math.round(entry.matchOffsetMs / 1000))}` : ''}
                       </p>
                     </div>

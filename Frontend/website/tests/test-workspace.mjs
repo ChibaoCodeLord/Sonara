@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { useAppStore } from '../src/store/useAppStore.js';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
+import { useAppStore } from '../src/context/useAppStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
 import { songsData } from './fixtures/tracks.mjs';
 
 const initialApp = useAppStore.getState(), initialPlayer = usePlayerStore.getState();

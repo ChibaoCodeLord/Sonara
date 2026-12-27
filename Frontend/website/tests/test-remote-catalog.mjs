@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeCatalog, uniqueYouTubeTracks, fetchMusicBrainzCatalog, fetchArchiveCatalog } from '../src/utils/remoteCatalog.js';
-import { forAudioPlayback } from '../src/utils/audioCatalog.js';
+import { mergeCatalog, uniqueYouTubeTracks, fetchMusicBrainzCatalog, fetchArchiveCatalog } from '../src/services/remoteCatalogService.js';
+import { forAudioPlayback } from '../src/services/audioCatalogService.js';
 
 const song = { id: 'musicbrainz_test', provider: 'youtube', youtubeId: 'gJHSDZfJrRY', title: 'Test metadata' };
 test('YouTube catalog becomes audio preparation; cached MP3 keeps original ID and metadata', () => {

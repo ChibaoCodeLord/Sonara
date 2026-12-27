@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SquarePlay as Youtube, Headphones, ArrowRight, CheckCircle2, LoaderCircle, Link2, Play, ListPlus, Trash2, RefreshCw } from 'lucide-react';
 import { PageHeading, EmptyState } from '../components/ui/Screen';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
-import { mediaRequest, validYoutubeLink } from '../utils/mediaApi';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
+import { mediaRequest, validYoutubeLink } from '../services/mediaService';
 
 const labels = { metadata: 'Đang đọc thông tin video', downloading: 'Đang tải âm thanh', converting: 'Đang chuyển sang MP3', ready: 'MP3 đã sẵn sàng', failed: 'Chuyển đổi thất bại', cancelled: 'Đã hủy chuyển đổi' };
 const isActive = job => job && ['metadata', 'downloading', 'converting'].includes(job.status);

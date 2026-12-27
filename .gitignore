@@ -20,6 +20,10 @@ document/
 document/**
 screenshots/
 screenshots/**
+testing/
+*.docx
+*.ipynb
+**/__pycache__/
 
 # AI Agent workflows, skills, configurations & IDE assistant metadata
 .agents/
@@ -81,15 +85,17 @@ tmp/
 *.webm
 
 # QBH ML runtime binaries, venv, checkpoints, library audio & caches
-qbh_engine/.venv/
-qbh_engine/checkpoints/
-qbh_engine/library/
-qbh_engine/catalog_library/
-qbh_engine/stems/
-qbh_engine/.cache/
-qbh_engine/feedback/
-qbh_engine/__pycache__/
-qbh_engine/*.zip
+qbh_ai/.venv/
+qbh_ai/checkpoints/
+qbh_ai/library/
+qbh_ai/catalog_library/
+qbh_ai/stems/
+qbh_ai/.cache/
+qbh_ai/feedback/
+qbh_ai/__pycache__/
+qbh_ai/src/**/__pycache__/
+qbh_ai/tests/__pycache__/
+qbh_ai/*.zip
 *.pt
 *.pth
 *.npz

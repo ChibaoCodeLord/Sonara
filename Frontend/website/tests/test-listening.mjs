@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activityStats, addListening, calendarDays, playbackInterval, localDay, shiftDay } from '../src/utils/listeningActivity.js';
-import { validYoutubeLink } from '../src/utils/mediaApi.js';
-import { useAppStore } from '../src/store/useAppStore.js';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
+import { validYoutubeLink } from '../src/services/mediaService.js';
+import { useAppStore } from '../src/context/useAppStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
 import { songsData } from './fixtures/tracks.mjs';
 
 test('daily threshold, yesterday grace, longest streak and broken streak', () => {

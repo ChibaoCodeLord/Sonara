@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { Moon, Sun, Monitor } from 'lucide-react';
-import { useThemeStore, watchTheme } from '../../store/useThemeStore';
+import { useThemeStore, watchTheme } from '../../context/useThemeStore';
 
 export function ThemeSync() { useEffect(watchTheme, []); return null; }
 

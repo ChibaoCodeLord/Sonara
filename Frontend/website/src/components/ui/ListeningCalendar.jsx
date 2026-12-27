@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Flame, Trophy, CalendarDays, Headphones } from 'lucide-react';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore } from '../../context/useAppStore';
 import { activityLevel, activityStats, calendarDays, DAILY_GOAL_SECONDS, localDay } from '../../utils/listeningActivity';
 
 const duration = seconds => seconds < 60 ? `${Math.floor(seconds)} giây` : `${Math.floor(seconds / 60)} phút ${Math.floor(seconds % 60)} giây`;

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchActiveCatalog } from '../src/utils/remoteCatalog.js';
+import { fetchActiveCatalog } from '../src/services/remoteCatalogService.js';
 import { deriveCatalogEntities, playableTrack } from '../src/utils/catalogEntities.js';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
-import { useAppStore } from '../src/store/useAppStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
+import { useAppStore } from '../src/context/useAppStore.js';
 
 const full = { id:'catalog_test', title:'Actual catalog track', playbackKind:'full', provider:'archive', audioUrl:'https://example.test/audio.mp3',
   artists:[{id:'artist_archive_a',name:'A'}], albumInfo:{id:'album_archive_r',title:'Release',release_date:'2020'}, metadataSource:'archive' };

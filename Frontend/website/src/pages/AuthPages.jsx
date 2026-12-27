@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, AlertTriangle } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { ThemeToggle } from '../components/ui/ThemeControl';
 import { SonaraWordmark } from '../components/brand/SonaraLogo';
 import { InlineFieldError } from '../components/ui/DesignPrimitives';

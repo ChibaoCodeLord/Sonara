@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sliders, User, Settings, Headphones, Heart, Mic, Pencil, Radio, Flame, Mic2 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { PageHeading, SectionHeading } from '../components/ui/Screen';
 import { ListeningCalendar } from '../components/ui/ListeningCalendar';
 

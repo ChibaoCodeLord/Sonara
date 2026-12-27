@@ -1,0 +1,22 @@
+# Ignore local Python virtual environments, model weights, audio data & caches
+/.venv/
+/.cache/
+/.vendor/
+/.separation_vendor/
+/.gpu_vendor/
+/checkpoints/
+/library/
+/library_1000/
+/catalog_library/
+/stems/
+/feedback/
+/*.zip
+/*.ipynb
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+outputs/
+*.log
+.env
+.env.*

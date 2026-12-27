@@ -28,7 +28,7 @@ const albumTrackSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 albumTrackSchema.index({ album_id: 1, track_id: 1 });

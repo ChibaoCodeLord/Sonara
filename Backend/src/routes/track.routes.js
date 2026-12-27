@@ -1,15 +1,26 @@
 import { Router } from 'express';
-import * as trackController from '../controllers/track.controller.js';
+import * as trackService from '../services/media/track.service.js';
+import { resolveTrackAudio, streamAudioFile } from '../services/media/audioStream.service.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { respond } from '../utils/respond.js';
 
 const router = Router();
 
-// GET /api/v1/tracks - Lấy danh sách bài hát (phân trang, search, lọc genre)
-router.get('/', trackController.getTracks);
-
-// GET /api/v1/tracks/:id - Lấy chi tiết bài hát, nghệ sĩ, album & synced_lyrics
-router.get('/:id', trackController.getTrackById);
-
-// GET /api/v1/tracks/:id/stream - Phát nhạc trực tuyến (HTTP Range 206)
-router.get('/:id/stream', trackController.streamTrack);
+router.get(
+  '/',
+  respond((r) => trackService.getAllTracks(r.query), 200, 'Lấy danh sách bài hát thành công.'),
+);
+router.get(
+  '/:id',
+  respond((r) => trackService.getTrackById(r.params.id), 200, 'Lấy chi tiết bài hát thành công.'),
+);
+router.get(
+  '/:id/stream',
+  asyncHandler(async (req, res) => {
+    const target = resolveTrackAudio(await trackService.getPublicTrack(req.params.id));
+    if (target.url) return res.redirect(target.url);
+    await streamAudioFile(target.file, req.headers.range, res);
+  }),
+);
 
 export default router;

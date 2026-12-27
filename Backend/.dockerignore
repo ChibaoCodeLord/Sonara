@@ -1,0 +1,9 @@
+node_modules
+uploads
+temp
+scripts/staging
+**/staging
+__pycache__
+*.mp3
+.git
+*.log

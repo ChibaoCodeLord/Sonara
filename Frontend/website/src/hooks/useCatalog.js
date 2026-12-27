@@ -1,8 +1,8 @@
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { useEffect, useMemo } from 'react';
-import { useRemoteCatalogStore } from '../store/useRemoteCatalogStore';
-import { mergeCatalog } from '../utils/remoteCatalog';
-import { forAudioPlayback } from '../utils/audioCatalog';
+import { useRemoteCatalogStore } from '../context/useRemoteCatalogStore';
+import { mergeCatalog } from '../services/remoteCatalogService';
+import { forAudioPlayback } from '../services/audioCatalogService';
 
 export function useCatalog() {
   const imported = useAppStore(state => state.importedTracks);

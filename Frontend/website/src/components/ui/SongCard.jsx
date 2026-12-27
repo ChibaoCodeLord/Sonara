@@ -1,6 +1,6 @@
 import React from 'react';
 import { Play, Pause } from 'lucide-react';
-import { usePlayerStore } from '../../store/usePlayerStore';
+import { usePlayerStore } from '../../context/usePlayerStore';
 import { EqualizerBars } from './EqualizerBars';
 
 export function SongCard({

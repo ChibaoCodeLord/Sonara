@@ -5,10 +5,10 @@ import {
   Check, Crown, ArrowRight, ShieldCheck, User, Bell, Headphones,
   CreditCard, LogOut, Sun, CheckCircle2, XCircle, Monitor, Search, AlertTriangle
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { PageHeading, EmptyState, SectionHeading } from '../components/ui/Screen';
 import { StatusNotice } from '../components/ui/DesignPrimitives';
-import { apiRequest } from '../utils/apiClient';
+import { apiRequest } from '../lib/apiClient';
 
 const plans = [
   { id: 'free', name: 'Miễn phí', price: 0, label: 'Nghe nhạc cơ bản mỗi ngày', features: ['Nghe toàn bộ catalog công khai', 'Tạo và chia sẻ playlist', 'Hum to Search 15 lượt / ngày'] },

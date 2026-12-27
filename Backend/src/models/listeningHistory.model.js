@@ -26,7 +26,7 @@ const listeningHistorySchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    play_id: {type:String},
+    play_id: { type: String },
     completed_at: Date,
     source: {
       type: String,
@@ -39,15 +39,14 @@ const listeningHistorySchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 // Index phục vụ lấy lịch sử nghe gần nhất của user
 listeningHistorySchema.index({ user_id: 1, played_at: -1 });
-listeningHistorySchema.index({user_id:1,play_id:1},{unique:true,partialFilterExpression:{play_id:{$type:'string'}}});
-
-export const ListeningHistory = mongoose.model(
-  'ListeningHistory',
-  listeningHistorySchema,
-  'listening_history'
+listeningHistorySchema.index(
+  { user_id: 1, play_id: 1 },
+  { unique: true, partialFilterExpression: { play_id: { $type: 'string' } } },
 );
+
+export const ListeningHistory = mongoose.model('ListeningHistory', listeningHistorySchema, 'listening_history');
