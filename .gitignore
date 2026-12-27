@@ -9,11 +9,17 @@
 music_crawl/
 music_crawl/**
 
-# Project documentation, plans, and reports
+# Project documentation, plans, reports, and screenshots
+doc/
+doc/**
+docs/
+docs/**
 documents/
 documents/**
 document/
 document/**
+screenshots/
+screenshots/**
 
 # AI Agent workflows, skills, configurations & IDE assistant metadata
 .agents/
