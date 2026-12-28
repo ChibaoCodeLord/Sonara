@@ -6,6 +6,7 @@ const schema = new mongoose.Schema(
     family_id: { type: String, required: true, index: true },
     expires_at: { type: Date, required: true },
     revoked_at: { type: Date, default: null },
+    auth_scope: { type: String, enum: ['user', 'admin'], default: 'user' },
     device_id: { type: String, default: '' },
     device_name: { type: String, default: '' },
     created_at: { type: Date, default: Date.now },

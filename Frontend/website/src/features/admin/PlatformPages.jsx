@@ -463,13 +463,14 @@ export function AdminMembersPage() {
               { key: 'admin_tier', label: 'Cấp quyền', width: '25%', render: r => (
                 <select
                   aria-label={`Vai trò của ${r.email}`}
-                  value={r.admin_tier || 'super_admin'}
+                  value={r.admin_tier || ''}
                   onChange={async e => {
-                    await api(`/admin/users/${r._id}/role`, { method: 'PATCH', body: { admin_tier: e.target.value, reason: 'Điều chỉnh phân cấp admin' } });
+                    await api(`/admin/users/${r._id}/role`, { method: 'PATCH', body: { role: 'admin', admin_tier: e.target.value, reason: 'Điều chỉnh phân cấp admin' } });
                     notice('Đã cập nhật cấp quản trị.');
                     s.reload();
                   }}
                 >
+                  <option value="" disabled>Chưa gán cấp</option>
                   <option value="super_admin">Super Admin</option>
                   <option value="moderator">Moderator</option>
                   <option value="reviewer">Reviewer</option>

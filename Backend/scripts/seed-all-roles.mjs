@@ -6,16 +6,16 @@ import {
   CreatorApplication, ArtistClaim, DmcaNotice, HumLog, Transaction,
   PromoCode, CreatorPayout, UserNotification, AdminAuditLog
 } from '../src/models/index.js';
-import { ensureDefaultSeeds } from '../src/services/adminPlatform.service.js';
+import { ensureDefaultSeeds } from '../src/services/admin/adminPlatform.service.js';
 
-async function upsertUser({ email, password, display_name, role, admin_tier = 'super_admin', plan = 'free', bio = '' }) {
+async function upsertUser({ email, password, display_name, role, admin_tier, plan = 'free', bio = '' }) {
   let user = await User.findOne({ email });
   if (!user) {
-    user = new User({ email, display_name, role, admin_tier, plan, bio, status: 'active', onboarding_completed: true, password_hash: password });
+    user = new User({ email, display_name, role, ...(role === 'admin' ? { admin_tier: admin_tier || 'super_admin' } : {}), plan, bio, status: 'active', onboarding_completed: true, password_hash: password });
   } else {
     user.display_name = display_name;
     user.role = role;
-    user.admin_tier = admin_tier;
+    user.admin_tier = role === 'admin' ? (admin_tier || 'super_admin') : undefined;
     user.plan = plan;
     user.bio = bio;
     user.status = 'active';

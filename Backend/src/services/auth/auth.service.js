@@ -6,6 +6,7 @@ import { ApiError } from '../../utils/apiError.js';
 import { ENV } from '../../config/env.js';
 import { email as parseEmail, password as parsePassword, text, sanitizeText } from '../../utils/validation.js';
 import { transaction } from '../../utils/transaction.js';
+import { ADMIN_LOCK_MINUTES, isValidAdminTier, verifyOtpCode } from '../../utils/adminAuth.js';
 import { publicTracks } from '../catalog/catalogPolicy.service.js';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 export const userDTO = (user) => ({
@@ -13,7 +14,7 @@ export const userDTO = (user) => ({
   name: user.display_name || user.name,
   email: user.email,
   role: user.role || 'user',
-  admin_tier: user.admin_tier || 'super_admin',
+  admin_tier: user.role === 'admin' && isValidAdminTier(user.admin_tier) ? user.admin_tier : null,
   plan: user.plan || 'free',
   onboarding_completed: !!user.onboarding_completed,
   favorite_genres: user.favorite_genres || [],
@@ -37,7 +38,7 @@ function deviceFields(body) {
     ]),
   );
 }
-async function issueSession(user, device, session, family = randomUUID()) {
+async function issueSession(user, device, session, family = randomUUID(), authScope = 'user') {
   const refresh = randomBytes(32).toString('hex'),
     id = new mongoose.Types.ObjectId();
   await UserSession.create(
@@ -47,16 +48,21 @@ async function issueSession(user, device, session, family = randomUUID()) {
         user_id: user._id,
         refresh_token_hash: digest(refresh),
         family_id: family,
+        auth_scope: authScope,
         expires_at: new Date(Date.now() + ENV.REFRESH_TOKEN_DAYS * 86400000),
         ...device,
       },
     ],
     { session },
   );
-  const token = jwt.sign({ id: String(user._id), sid: String(id), version: user.token_version || 0 }, ENV.JWT_SECRET, {
-    algorithm: 'HS256',
-    expiresIn: ENV.JWT_EXPIRES_IN,
-  });
+  const token = jwt.sign(
+    { id: String(user._id), sid: String(id), version: user.token_version || 0, scope: authScope },
+    ENV.JWT_SECRET,
+    {
+      algorithm: 'HS256',
+      expiresIn: ENV.JWT_EXPIRES_IN,
+    },
+  );
   const decoded = jwt.decode(token);
   return {
     user: userDTO(user),
@@ -94,13 +100,51 @@ export async function verifyPasswordCredentials(body = {}) {
   return user;
 }
 
-export async function createSessionForUser(user, body = {}) {
-  return transaction((session) => issueSession(user, deviceFields(body), session));
+export async function createSessionForUser(user, body = {}, authScope = 'user') {
+  return transaction((session) => issueSession(user, deviceFields(body), session, randomUUID(), authScope));
 }
 
 export async function login(body = {}) {
-  const user = await verifyPasswordCredentials(body);
-  return createSessionForUser(user, body);
+  const email = parseEmail(body.email);
+  if (typeof body.password !== 'string' || !body.password || Buffer.byteLength(body.password, 'utf8') > 72) {
+    throw new ApiError(400, 'Mật khẩu không hợp lệ.');
+  }
+  const user = await User.findOne({ email }).select(
+    '+password_hash +token_version +failed_admin_attempts +admin_locked_until +two_factor_enabled +two_factor_secret',
+  );
+  if (user?.role === 'admin') {
+    if (user.admin_locked_until && user.admin_locked_until > new Date()) {
+      const mins = Math.ceil((user.admin_locked_until.getTime() - Date.now()) / 60000);
+      throw new ApiError(429, `Tài khoản quản trị tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau ${mins} phút.`);
+    }
+    if (!(await user.comparePassword(body.password))) {
+      const attempts = (user.failed_admin_attempts || 0) + 1;
+      const lock = attempts >= 5 ? new Date(Date.now() + ADMIN_LOCK_MINUTES * 60000) : null;
+      await User.updateOne({ _id: user._id }, { $set: { failed_admin_attempts: attempts, admin_locked_until: lock } });
+      throw new ApiError(401, 'Email hoặc mật khẩu không chính xác.');
+    }
+    assertActive(user);
+    if (!isValidAdminTier(user.admin_tier)) {
+      throw new ApiError(403, 'Tài khoản quản trị chưa được gán cấp quyền hợp lệ.');
+    }
+    if (user.two_factor_enabled) {
+      const code = String(body.otp_code || '').trim();
+      if (!code) return { requires_2fa: true, email: user.email, role: 'admin' };
+      if (!verifyOtpCode(code, user.two_factor_secret)) {
+        const attempts = (user.failed_admin_attempts || 0) + 1;
+        const lock = attempts >= 5 ? new Date(Date.now() + ADMIN_LOCK_MINUTES * 60000) : null;
+        await User.updateOne({ _id: user._id }, { $set: { failed_admin_attempts: attempts, admin_locked_until: lock } });
+        throw new ApiError(401, 'Mã xác thực 2 lớp (6 số) không chính xác.');
+      }
+    }
+    await User.updateOne({ _id: user._id }, { $set: { failed_admin_attempts: 0, admin_locked_until: null } });
+    return createSessionForUser(user, body, 'admin');
+  }
+  if (!user || !(await user.comparePassword(body.password))) {
+    throw new ApiError(401, 'Email hoặc mật khẩu không chính xác.');
+  }
+  assertActive(user);
+  return createSessionForUser(user, body, 'user');
 }
 export async function getProfile(userId) {
   const user = await User.findById(userId).lean();
@@ -153,8 +197,9 @@ export async function refresh(body = {}) {
     );
     throw new ApiError(401, 'Refresh token đã được sử dụng. Hãy đăng nhập lại.');
   }
+  const scope = old.auth_scope || 'user';
   const access = jwt.sign(
-    { id: String(user._id), sid: String(old._id), version: user.token_version || 0 },
+    { id: String(user._id), sid: String(old._id), version: user.token_version || 0, scope },
     ENV.JWT_SECRET,
     { algorithm: 'HS256', expiresIn: ENV.JWT_EXPIRES_IN },
   );

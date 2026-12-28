@@ -2,11 +2,11 @@ import fs from 'node:fs/promises';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { ENV } from '../../config/env.js';
-import { qbhCacheDir, qbhCatalogDir, qbhCheckpointsDir, qbhLibraryDir } from '../../config/paths.js';
+import { qbhCacheDir, qbhCatalogDir, qbhCheckpointsDir, qbhLibraryDir, qbhLibraryUnindexedDir } from '../../config/paths.js';
 import { ApiError } from '../../utils/apiError.js';
 
 export const QBH_SERVICE_URL = process.env.QBH_SERVICE_URL || 'http://127.0.0.1:7860';
-export { qbhCheckpointsDir, qbhLibraryDir, qbhCatalogDir, qbhCacheDir };
+export { qbhCheckpointsDir, qbhLibraryDir, qbhLibraryUnindexedDir, qbhCatalogDir, qbhCacheDir };
 
 export const VALID_CORPORA = ['catalog', 'demo_library'];
 export const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a']);
@@ -160,8 +160,10 @@ export async function resolveDemoAudioFile(filename) {
   if (!clean || clean.includes('..') || !AUDIO_EXTS.has(path.extname(clean).toLowerCase())) {
     throw new ApiError(404, 'Không tìm thấy tệp audio demo.');
   }
-  const full = path.join(qbhLibraryDir, clean);
-  const st = await fs.stat(full).catch(() => null);
-  if (!st || !st.isFile()) throw new ApiError(404, 'Không tìm thấy tệp audio trong thư viện demo.');
-  return full;
+  for (const dir of [qbhLibraryDir, qbhLibraryUnindexedDir, qbhCatalogDir]) {
+    const full = path.join(dir, clean);
+    const st = await fs.stat(full).catch(() => null);
+    if (st && st.isFile()) return full;
+  }
+  throw new ApiError(404, 'Không tìm thấy tệp audio trong thư viện demo.');
 }

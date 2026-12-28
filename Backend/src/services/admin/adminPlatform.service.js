@@ -1,5 +1,6 @@
 import {
   User,
+  UserSession,
   Artist,
   Track,
   TrackArtist,
@@ -16,6 +17,7 @@ import {
   AdminAuditLog,
 } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
+import { VALID_ADMIN_TIERS, isValidAdminTier } from '../../utils/adminAuth.js';
 import { objectId, text, choice } from '../../utils/validation.js';
 import { touchCatalog } from './moderation.service.js';
 import { transaction } from '../../utils/transaction.js';
@@ -172,16 +174,28 @@ export async function resolveArtistClaim(actor, id, body = {}) {
   const status = choice(body.status, 'status', ['APPROVED', 'REJECTED']);
   const note = text(body.review_note || '', 'Ghi chú', { min: 0, max: 1000 });
   return transaction(async (session) => {
-    const claim = await ArtistClaim.findById(_id).session(session);
-    if (!claim) throw new ApiError(404, 'Không tìm thấy yêu cầu nhận quyền.');
-    claim.set({ status, review_note: note, reviewed_by: actor._id, reviewed_at: new Date() });
-    await claim.save({ session });
+    const claim = await ArtistClaim.findOneAndUpdate(
+      { _id, status: 'PENDING' },
+      { $set: { status, review_note: note, reviewed_by: actor._id, reviewed_at: new Date() } },
+      { new: true, session },
+    );
+    if (!claim) {
+      const exists = await ArtistClaim.exists({ _id }).session(session);
+      if (!exists) throw new ApiError(404, 'Không tìm thấy yêu cầu nhận quyền.');
+      throw new ApiError(409, 'Yêu cầu nhận quyền này đã được xử lý trước đó.');
+    }
     if (status === 'APPROVED') {
-      await Artist.updateOne(
-        { _id: claim.artist_id },
+      const artistUpdate = await Artist.updateOne(
+        {
+          _id: claim.artist_id,
+          $or: [{ owner_user_id: null }, { owner_user_id: { $exists: false } }, { owner_user_id: claim.user_id }],
+        },
         { $set: { owner_user_id: claim.user_id, verified: true } },
         { session },
       );
+      if (artistUpdate.matchedCount !== 1) {
+        throw new ApiError(409, 'Hồ sơ nghệ sĩ đã có chủ sở hữu khác hoặc không còn tồn tại.');
+      }
       await User.updateOne({ _id: claim.user_id, role: 'user' }, { $set: { role: 'creator' } }, { session });
     }
     await AdminAuditLog.create(
@@ -449,20 +463,49 @@ export async function savePlan(actor, code, body = {}) {
 export async function refundTransaction(actor, id, body = {}) {
   const _id = objectId(id, 'Transaction ID');
   const reason = text(body.reason || 'Hoàn tiền theo yêu cầu hỗ trợ', 'Lý do hoàn tiền', { max: 500 });
-  const tx = await Transaction.findByIdAndUpdate(
-    _id,
-    { $set: { status: 'REFUNDED', refund_reason: reason, refunded_at: new Date() } },
-    { new: true },
-  ).lean();
-  if (!tx) throw new ApiError(404, 'Không tìm thấy giao dịch.');
-  await AdminAuditLog.create({
-    actor_id: actor._id,
-    action: 'TRANSACTION_REFUNDED',
-    target_id: _id,
-    target_type: 'transaction',
-    after: { reason },
+  return transaction(async (session) => {
+    const updated = await Transaction.findOneAndUpdate(
+      { _id, status: 'PAID' },
+      { $set: { status: 'REFUNDED', refund_reason: reason, refunded_at: new Date(), refunded_by: actor._id } },
+      { new: true, session },
+    );
+    if (!updated) {
+      const existing = await Transaction.findById(_id).session(session).lean();
+      if (!existing) throw new ApiError(404, 'Không tìm thấy giao dịch.');
+      throw new ApiError(409, `Chỉ có thể hoàn tiền giao dịch ở trạng thái PAID (hiện tại: ${existing.status}).`);
+    }
+
+    if (updated.promo_code && updated.promo_consumed) {
+      await PromoCode.updateOne(
+        { code: updated.promo_code, used_count: { $gt: 0 } },
+        { $inc: { used_count: -1 } },
+        { session },
+      );
+      updated.promo_consumed = false;
+      await updated.save({ session });
+    }
+
+    const latestPaid = await Transaction.findOne({ user_id: updated.user_id, status: 'PAID' })
+      .sort({ paid_at: -1, created_at: -1 })
+      .session(session)
+      .lean();
+    const nextPlan = latestPaid?.plan_code || 'free';
+    await User.updateOne({ _id: updated.user_id }, { $set: { plan: nextPlan } }, { session });
+
+    await AdminAuditLog.create(
+      [
+        {
+          actor_id: actor._id,
+          action: 'TRANSACTION_REFUNDED',
+          target_id: _id,
+          target_type: 'transaction',
+          after: { reason, previous_status: 'PAID', next_status: 'REFUNDED', recalculated_plan: nextPlan },
+        },
+      ],
+      { session },
+    );
+    return updated.toObject();
   });
-  return tx;
 }
 
 export async function savePromoCode(actor, body = {}) {
@@ -538,23 +581,90 @@ export async function adminMembers() {
 
 export async function updateUserRoleOrTier(actor, id, body = {}) {
   const _id = objectId(id, 'User ID');
-  const update = {};
-  if (body.role !== undefined) update.role = choice(body.role, 'role', ['user', 'creator', 'admin']);
-  if (body.admin_tier !== undefined)
-    update.admin_tier = choice(body.admin_tier, 'admin_tier', ['super_admin', 'moderator', 'reviewer']);
-  const reason = text(body.reason || 'Cập nhật phân quyền', 'Lý do', { min: 3, max: 500 });
-  const user = await User.findByIdAndUpdate(_id, { $set: update }, { new: true })
-    .select('display_name email role admin_tier status')
-    .lean();
-  if (!user) throw new ApiError(404, 'Không tìm thấy người dùng.');
-  await AdminAuditLog.create({
-    actor_id: actor._id,
-    action: 'USER_ROLE_UPDATED',
-    target_id: _id,
-    target_type: 'user',
-    after: { ...update, reason },
+  const reason = text(body.reason || '', 'Lý do', { min: 3, max: 500 });
+  return transaction(async (session) => {
+    const liveActor = await User.findById(actor._id).session(session);
+    if (!liveActor || liveActor.role !== 'admin' || liveActor.status !== 'active' || liveActor.admin_tier !== 'super_admin') {
+      throw new ApiError(403, 'Chỉ Super Admin đang hoạt động mới được phép thay đổi phân quyền.');
+    }
+    const target = await User.findById(_id).select('+token_version +admin_revision').session(session);
+    if (!target) throw new ApiError(404, 'Không tìm thấy người dùng.');
+
+    const before = { role: target.role || 'user', admin_tier: target.admin_tier || null };
+    const nextRole = body.role !== undefined ? choice(body.role, 'role', ['user', 'creator', 'admin']) : before.role;
+    let nextTier = null;
+    if (nextRole === 'admin') {
+      if (body.admin_tier !== undefined) {
+        nextTier = choice(body.admin_tier, 'admin_tier', VALID_ADMIN_TIERS);
+      } else if (before.role === 'admin' && isValidAdminTier(before.admin_tier)) {
+        nextTier = before.admin_tier;
+      } else {
+        throw new ApiError(400, 'Bắt buộc chọn cấp quản trị (admin_tier) khi cấp quyền admin.');
+      }
+    }
+
+    if (
+      before.role === 'admin' &&
+      before.admin_tier === 'super_admin' &&
+      (nextRole !== 'admin' || nextTier !== 'super_admin')
+    ) {
+      if (String(target._id) === String(actor._id)) {
+        throw new ApiError(409, 'Không thể tự hạ cấp Super Admin đang quản trị.');
+      }
+      const activeSuperCount = await User.countDocuments({
+        role: 'admin',
+        admin_tier: 'super_admin',
+        status: 'active',
+      }).session(session);
+      if (activeSuperCount <= 1) {
+        throw new ApiError(409, 'Phải giữ ít nhất một Super Admin hoạt động.');
+      }
+    }
+
+    const changed = before.role !== nextRole || before.admin_tier !== nextTier;
+    const setFields = { role: nextRole };
+    const unsetFields = {};
+    if (nextRole === 'admin') {
+      setFields.admin_tier = nextTier;
+    } else {
+      unsetFields.admin_tier = '';
+    }
+
+    let revokedCount = 0;
+    if (changed) {
+      setFields.token_version = (target.token_version || 0) + 1;
+      setFields.admin_revision = (target.admin_revision || 0) + 1;
+      const updateOp = { $set: setFields };
+      if (Object.keys(unsetFields).length) updateOp.$unset = unsetFields;
+      await User.updateOne({ _id }, updateOp, { session });
+      const revoked = await UserSession.updateMany(
+        { user_id: _id, revoked_at: null },
+        { $set: { revoked_at: new Date() } },
+        { session },
+      );
+      revokedCount = revoked.modifiedCount || 0;
+    }
+
+    const updated = await User.findById(_id)
+      .select('display_name email role admin_tier status')
+      .session(session)
+      .lean();
+
+    await AdminAuditLog.create(
+      [
+        {
+          actor_id: actor._id,
+          action: 'USER_ROLE_UPDATED',
+          target_id: _id,
+          target_type: 'user',
+          before,
+          after: { role: nextRole, admin_tier: nextTier, reason, revoked_sessions: revokedCount },
+        },
+      ],
+      { session },
+    );
+    return { ...updated, admin_tier: updated?.role === 'admin' ? updated.admin_tier || null : null, revoked_sessions: revokedCount };
   });
-  return user;
 }
 
 export async function adminDashboardStats() {

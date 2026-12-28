@@ -33,8 +33,17 @@ try {
   player().setQueue([songsData[0],songsData[1],songsData[0]],2);
   assert.equal(player().queueIndex,2,'Selecting a duplicate track keeps the selected queue position');
   player().nextSong();assert.equal(player().queueIndex,0);
+  app().addHumHistory({ id: 'hum_a', title: 'Private Hum A', trackId: 't_a' });
+  app().addSearchHistory('secret query A');
   app().signOut();assert.equal(app().session,null);assert(!app().playlists.some(item=>item.id===copied));
+  assert.equal(app().humHistory.length,0,'humHistory must clear on signOut');
+  assert.equal(app().searchHistory.length,0,'searchHistory must clear on signOut');
   assert(app().accountLibraries['test@example.test'].playlists.some(item=>item.id===copied));
+  app().signInDemo('Other', 'other@example.test');
+  assert.equal(app().humHistory.length,0,'Second user must not see first user humHistory');
+  assert.equal(app().searchHistory.length,0,'Second user must not see first user searchHistory');
   app().signInDemo('Tester', 'test@example.test');assert(app().playlists.some(item=>item.id===copied));
-  console.log('Workspace scenarios passed: 10 groups (playlist CRUD, copy, deduplication, ordering, curated protection, history, saved items, queue edits, logout).');
+  assert.equal(app().humHistory[0]?.id,'hum_a','Original user gets own humHistory back');
+  assert.equal(app().searchHistory[0],'secret query A','Original user gets own searchHistory back');
+  console.log('Workspace scenarios passed: 10 groups (playlist CRUD, copy, deduplication, ordering, curated protection, history, hum/search isolation, saved items, queue edits, logout).');
 } finally { useAppStore.setState(initialApp,true);usePlayerStore.setState(initialPlayer,true); }

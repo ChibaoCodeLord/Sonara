@@ -233,7 +233,7 @@ class DemoEngine:
         self._cross_reranker=None
         self.v8_index=None
         self.v8_vocal_index=None
-        self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':0,'total':0,'current':'','error':None}
+        self.indexing_status={'active':False,'phase':'idle','corpus_source':self.corpus_source,'done':0,'total':0,'percent':0,'current':'','embedded_new':0,'cached_reused':0,'failed_count':0,'failed':[],'elapsed_seconds':0.0,'error':None}
         self.stem_root=Path(stem_root) if stem_root else DATA_ROOT/'stems'
         self.melody_cache=MelodyCache(DATA_ROOT/'.cache/melody')
         self.f0_cache=F0ContourCache(DATA_ROOT/'.cache/f0_v2')
@@ -492,7 +492,191 @@ class DemoEngine:
         except Exception:
             return {}
 
+    def _make_v8_indices(self):
+        if not self.is_v8:
+            return None,None
+        memmap_dir=DATA_ROOT/'.cache'/'v8_memmap'/self.corpus_source/self.checkpoint_hash[:12]
+        v8_idx=ScalableTwoStageIndex(
+            memmap_dir,dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
+            hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
+        )
+        v8_vocal_idx=ScalableTwoStageIndex(
+            memmap_dir/'vocal',dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
+            hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
+        )
+        return v8_idx,v8_vocal_idx
+
+    def _finalize_v8_indices(self,v8_idx,v8_vocal_idx,songs_map,prev_v8_idx=None,prev_v8_vocal_idx=None,warm_only_sids=None,exclude_sids=None):
+        if v8_idx is not None:
+            if v8_idx.song_count>0:
+                v8_idx.build()
+                if prev_v8_idx is not None:
+                    v8_idx.inherit_caches(prev_v8_idx,exclude_sids=exclude_sids)
+                if warm_only_sids is None or warm_only_sids:
+                    v8_idx.preload_ram_cache(only_sids=warm_only_sids)
+                    if self.device.type=='cuda':
+                        v8_idx.preload_cuda_cache(self.device,songs_map,'embeddings',only_sids=warm_only_sids)
+            else:
+                v8_idx=None
+        if v8_vocal_idx is not None and v8_vocal_idx.song_count>0:
+            v8_vocal_idx.build()
+            if prev_v8_vocal_idx is not None:
+                v8_vocal_idx.inherit_caches(prev_v8_vocal_idx,exclude_sids=exclude_sids)
+            if warm_only_sids is None or warm_only_sids:
+                v8_vocal_idx.preload_ram_cache(only_sids=warm_only_sids)
+                if self.device.type=='cuda':
+                    v8_vocal_idx.preload_cuda_cache(self.device,songs_map,'vocal_embeddings',only_sids=warm_only_sids)
+        else:
+            v8_vocal_idx=None
+        return v8_idx,v8_vocal_idx
+
+    def _rebuild_v8_from_songs(self,songs_map,prev_v8_idx=None,prev_v8_vocal_idx=None,warm_only_sids=None,exclude_sids=None):
+        if not self.is_v8:
+            return None,None
+        v8_idx,v8_vocal_idx=self._make_v8_indices()
+        for sid,song in songs_map.items():
+            starts=song.get('starts') or []
+            emb=song.get('embeddings')
+            if v8_idx is not None and emb is not None:
+                expected_frames=len(starts)*self.local_frames
+                v8_idx.add_song(sid,emb,local_embeddings=song.get('local_embeddings'),expected_local_frames=expected_frames)
+            v_emb=song.get('vocal_embeddings')
+            v_starts=song.get('vocal_starts') or []
+            if v8_vocal_idx is not None and v_emb is not None and len(v_starts):
+                v8_vocal_idx.add_song(sid,v_emb,local_embeddings=song.get('vocal_local_embeddings'),expected_local_frames=len(v_starts)*self.local_frames)
+        return self._finalize_v8_indices(
+            v8_idx,v8_vocal_idx,songs_map,
+            prev_v8_idx=prev_v8_idx,prev_v8_vocal_idx=prev_v8_vocal_idx,
+            warm_only_sids=warm_only_sids,exclude_sids=exclude_sids,
+        )
+
+    def _index_single_path(self,path,manifest,v8_idx,v8_vocal_idx):
+        sha=file_hash(path);song_id=sha[:20]
+        cache_payload={'model':self.checkpoint_hash,'audio':sha,'preprocessing':self.preprocessing}
+        if self.cache_schema is not None:cache_payload['v8']=self.cache_schema
+        key=digest_json(cache_payload)
+        cache=self.cache_dir/(key+'.npz')
+        local_embeddings=None
+        was_cached=False
+        if cache.exists():
+            try:
+                with np.load(cache,allow_pickle=False) as saved:
+                    embeddings=saved['embeddings'];starts=saved['starts'].tolist();duration=float(saved['duration'])
+                    expected_frames=len(starts)*self.local_frames
+                    if self.is_v8 and v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames):
+                        local_embeddings=None
+                    elif 'local_embeddings' in saved.files:
+                        local_embeddings=saved['local_embeddings']
+                if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
+                    raise ValueError('Embedding cache lỗi: '+str(cache))
+                if self.is_v8:
+                    has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,len(starts)*self.local_frames)
+                    has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(len(starts)*self.local_frames,self.embedding_dim)
+                    if not has_disk and not has_mem:
+                        raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
+                was_cached=True
+            except Exception:
+                cache.unlink(missing_ok=True)
+                local_embeddings=None
+        if not cache.exists():
+            print('Indexing:',path.name,flush=True)
+            y,duration=self.load_wave(path)
+            cqt_list,starts=self.extract_cqts(y)
+            embeddings,local_embeddings=self.encode_cqt_list(cqt_list)
+            temp=cache.with_suffix('.tmp')
+            with temp.open('wb') as stream:
+                save_kwargs={'embeddings':embeddings,'starts':np.array(starts),'duration':duration}
+                if self.is_v8:save_kwargs['local_embeddings']=local_embeddings
+                np.savez_compressed(stream,**save_kwargs)
+            temp.replace(cache)
+        if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
+            raise ValueError('Embedding cache lỗi: '+str(cache))
+        if self.is_v8:
+            expected_frames=len(starts)*self.local_frames
+            has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames)
+            has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(expected_frames,self.embedding_dim)
+            if not has_disk and not has_mem:
+                raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
+            if v8_idx is not None:
+                v8_idx.add_song(song_id,embeddings,local_embeddings=local_embeddings,expected_local_frames=expected_frames)
+            local_embeddings=None
+        meta=manifest.get(path.stem) or manifest.get(path.name) or {}
+        inferred_track_id=meta.get('track_id') or (path.stem if self.corpus_source=='catalog' and len(path.stem)==24 and all(ch in '0123456789abcdefABCDEF' for ch in path.stem) else None)
+        title=f"{meta['title']} — {meta['artist']}" if (meta.get('title') and meta.get('artist')) else (meta.get('title') or path.stem)
+        entry={'song_id':song_id,'title':title,'catalog_track_id':inferred_track_id,'path':path,'sha256':sha,
+               'embeddings':embeddings,'local_embeddings':local_embeddings,'starts':starts,'duration':duration}
+        if self.search_mode not in {'embedding','v8_sota'}:
+            entry['melody']=self.melody_cache.get(sha,lambda:self.load_wave(path)[0])
+        # Only complete, hash-verified stems with the same timeline may be indexed.
+        stem_directory=self.stem_root/sha
+        stem_metadata=stem_directory/'stem.json';stem_audio=stem_directory/'vocals.wav'
+        if stem_metadata.exists() and stem_audio.exists():
+            try:
+                smeta=json.loads(stem_metadata.read_text(encoding='utf-8'))
+                if smeta.get('source_sha256')==sha and smeta.get('complete'):
+                    stem_sha=file_hash(stem_audio)
+                    if smeta.get('vocal_sha256')!=stem_sha:raise ValueError('Vocal stem hash mismatch: '+str(stem_audio))
+                    stem_y=None
+                    try:
+                        stem_duration=float(sf.info(str(stem_audio)).duration)
+                    except Exception:
+                        stem_y,stem_duration=self.load_wave(stem_audio)
+                    if abs(stem_duration-duration)<=.15:
+                        override_key=smeta.get('cached_embedding_key') if smeta.get('model')=='htdemucs_restored' else None
+                        if override_key and (self.cache_dir/(override_key+'.npz')).is_file():
+                            stem_key=override_key
+                        else:
+                            stem_payload={'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing}
+                            if self.cache_schema is not None:stem_payload['v8']=self.cache_schema
+                            stem_key=digest_json(stem_payload)
+                        stem_cache=self.cache_dir/(stem_key+'.npz')
+                        stem_local=None
+                        if stem_cache.exists():
+                            try:
+                                with np.load(stem_cache,allow_pickle=False) as saved:
+                                    stem_embedding=saved['embeddings'];stem_starts=saved['starts'].tolist()
+                                    expected_v_frames=len(stem_starts)*self.local_frames
+                                    has_v_disk=self.is_v8 and v8_vocal_idx is not None and v8_vocal_idx.has_valid_memmap(song_id,expected_v_frames)
+                                    if not has_v_disk and 'local_embeddings' in saved.files:
+                                        stem_local=saved['local_embeddings']
+                                if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),self.embedding_dim)
+                                    or not np.isfinite(stem_embedding).all() or not len(stem_starts)
+                                    or not np.isfinite(stem_starts).all() or np.any(np.diff(stem_starts)<=0)
+                                    or (self.is_v8 and not has_v_disk and (stem_local is None or stem_local.ndim!=2 or stem_local.shape!=(len(stem_starts)*self.local_frames,self.embedding_dim)))):
+                                    raise ValueError('Vocal embedding cache lỗi: '+str(stem_cache))
+                            except Exception:
+                                stem_cache.unlink(missing_ok=True)
+                                stem_local=None
+                        if not stem_cache.exists():
+                            if stem_y is None:
+                                stem_y,stem_duration=self.load_wave(stem_audio)
+                            stem_cqts,stem_starts=self.extract_cqts(stem_y)
+                            stem_embedding,stem_local=self.encode_cqt_list(stem_cqts)
+                            temporary=stem_cache.with_suffix('.tmp')
+                            with temporary.open('wb') as stream:
+                                save_kwargs={'embeddings':stem_embedding,'starts':stem_starts}
+                                if self.is_v8:save_kwargs['local_embeddings']=stem_local
+                                np.savez_compressed(stream,**save_kwargs)
+                            temporary.replace(stem_cache)
+                        if (stem_embedding.ndim==2 and stem_embedding.shape==(len(stem_starts),self.embedding_dim)
+                            and np.isfinite(stem_embedding).all() and len(stem_starts)
+                            and np.isfinite(stem_starts).all() and not np.any(np.diff(stem_starts)<=0)):
+                            if self.is_v8 and v8_vocal_idx is not None:
+                                v8_vocal_idx.add_song(song_id,stem_embedding,local_embeddings=stem_local,expected_local_frames=len(stem_starts)*self.local_frames)
+                                stem_local=None
+                            entry['vocal_embeddings']=stem_embedding
+                            entry['vocal_sha256']=stem_sha
+                            entry['vocal_local_embeddings']=stem_local
+                            entry['vocal_starts']=stem_starts
+                            if self.search_mode not in {'embedding','v8_sota'}:
+                                entry['vocal_melody']=self.melody_cache.get(stem_sha,lambda p=stem_audio,y=stem_y: y if y is not None else self.load_wave(p)[0])
+                            entry['vocal_source']=smeta.get('model','external')
+            except Exception as err:
+                print(f'Skip invalid vocal stem for {path.name}: {err}',flush=True)
+        return song_id,entry,was_cached
+
     def rebuild(self,corpus_source=None,cancel_event=None):
+        t0=time.perf_counter()
         if corpus_source in {'demo_library','catalog'}:
             self.corpus_source=corpus_source
             self.info['corpus_source']=corpus_source
@@ -508,165 +692,35 @@ class DemoEngine:
             sources=sorted(p for p in demo_dir.iterdir()
                            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
         updated={}
-        v8_idx=None
-        v8_vocal_idx=None
-        if self.is_v8:
-            memmap_dir=DATA_ROOT/'.cache'/'v8_memmap'/self.corpus_source/self.checkpoint_hash[:12]
-            v8_idx=ScalableTwoStageIndex(
-                memmap_dir,dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
-                hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
-            )
-            v8_vocal_idx=ScalableTwoStageIndex(
-                memmap_dir/'vocal',dimension=self.embedding_dim,shingle_lengths=self.shingle_lengths,
-                hnsw_threshold=V8_HNSW_SONG_THRESHOLD,
-            )
+        v8_idx,v8_vocal_idx=self._make_v8_indices()
         total=len(sources)
-        self.indexing_status={'active':bool(total),'corpus_source':self.corpus_source,'done':0,'total':total,'current':'','error':None}
+        embedded_new=0
+        cached_reused=0
+        failed=[]
+        self.indexing_status={'active':bool(total),'phase':'embedding' if total else 'done','corpus_source':self.corpus_source,'done':0,'total':total,'percent':0 if total else 100,'current':'','embedded_new':0,'cached_reused':0,'failed_count':0,'failed':[],'elapsed_seconds':0.0,'error':None}
         for idx,path in enumerate(sources,1):
             if cancel_event and cancel_event.is_set():
-                self.indexing_status={**self.indexing_status,'active':False}
+                self.indexing_status={**self.indexing_status,'active':False,'phase':'idle'}
                 return None
-            self.indexing_status={'active':True,'corpus_source':self.corpus_source,'done':idx-1,'total':total,'current':path.name,'error':None}
+            self.indexing_status={'active':True,'phase':'embedding','corpus_source':self.corpus_source,'done':idx-1,'total':total,'percent':round(((idx-1)/max(1,total))*95),'current':path.name,'embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2),'error':None}
             try:
-                sha=file_hash(path);song_id=sha[:20]
-                if song_id in updated:continue
-                cache_payload={'model':self.checkpoint_hash,'audio':sha,'preprocessing':self.preprocessing}
-                if self.cache_schema is not None:cache_payload['v8']=self.cache_schema
-                key=digest_json(cache_payload)
-                cache=self.cache_dir/(key+'.npz')
-                local_embeddings=None
-                if cache.exists():
-                    try:
-                        with np.load(cache,allow_pickle=False) as saved:
-                            embeddings=saved['embeddings'];starts=saved['starts'].tolist();duration=float(saved['duration'])
-                            expected_frames=len(starts)*self.local_frames
-                            if self.is_v8 and v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames):
-                                local_embeddings=None
-                            elif 'local_embeddings' in saved.files:
-                                local_embeddings=saved['local_embeddings']
-                        if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
-                            raise ValueError('Embedding cache lỗi: '+str(cache))
-                        if self.is_v8:
-                            has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,len(starts)*self.local_frames)
-                            has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(len(starts)*self.local_frames,self.embedding_dim)
-                            if not has_disk and not has_mem:
-                                raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
-                    except Exception:
-                        cache.unlink(missing_ok=True)
-                        local_embeddings=None
-                if not cache.exists():
-                    print('Indexing:',path.name,flush=True)
-                    y,duration=self.load_wave(path)
-                    cqt_list,starts=self.extract_cqts(y)
-                    embeddings,local_embeddings=self.encode_cqt_list(cqt_list)
-                    temp=cache.with_suffix('.tmp')
-                    with temp.open('wb') as stream:
-                        save_kwargs={'embeddings':embeddings,'starts':np.array(starts),'duration':duration}
-                        if self.is_v8:save_kwargs['local_embeddings']=local_embeddings
-                        np.savez_compressed(stream,**save_kwargs)
-                    temp.replace(cache)
-                if embeddings.ndim!=2 or embeddings.shape!=(len(starts),self.embedding_dim) or not np.isfinite(embeddings).all():
-                    raise ValueError('Embedding cache lỗi: '+str(cache))
-                if self.is_v8:
-                    expected_frames=len(starts)*self.local_frames
-                    has_disk=v8_idx is not None and v8_idx.has_valid_memmap(song_id,expected_frames)
-                    has_mem=local_embeddings is not None and local_embeddings.ndim==2 and local_embeddings.shape==(expected_frames,self.embedding_dim)
-                    if not has_disk and not has_mem:
-                        raise ValueError('Local V8 embedding cache lỗi: '+str(cache))
-                    if v8_idx is not None:
-                        v8_idx.add_song(song_id,embeddings,local_embeddings=local_embeddings,expected_local_frames=expected_frames)
-                    local_embeddings=None
-                meta=manifest.get(path.stem) or manifest.get(path.name) or {}
-                title=f"{meta['title']} — {meta['artist']}" if (meta.get('title') and meta.get('artist')) else (meta.get('title') or path.stem)
-                updated[song_id]={'song_id':song_id,'title':title,'catalog_track_id':meta.get('track_id') or None,'path':path,'sha256':sha,
-                                  'embeddings':embeddings,'local_embeddings':local_embeddings,'starts':starts,'duration':duration}
-                if self.search_mode not in {'embedding','v8_sota'}:
-                    updated[song_id]['melody']=self.melody_cache.get(sha,lambda:self.load_wave(path)[0])
+                song_id,entry,was_cached=self._index_single_path(path,manifest,v8_idx,v8_vocal_idx)
+                if song_id in updated:
+                    continue
+                updated[song_id]=entry
+                if was_cached:cached_reused+=1
+                else:embedded_new+=1
             except Exception as err:
                 print(f'Skip corrupt/unreadable audio {path.name}: {err}',flush=True)
+                failed.append({'file':path.name,'error':str(err)})
                 continue
-            # Only complete, hash-verified stems with the same timeline may be indexed.
-            stem_directory=self.stem_root/sha
-            stem_metadata=stem_directory/'stem.json';stem_audio=stem_directory/'vocals.wav'
-            if stem_metadata.exists() and stem_audio.exists():
-                meta=json.loads(stem_metadata.read_text(encoding='utf-8'))
-                if meta.get('source_sha256')!=sha or not meta.get('complete'):
-                    continue
-                stem_sha=file_hash(stem_audio)
-                if meta.get('vocal_sha256')!=stem_sha:raise ValueError('Vocal stem hash mismatch: '+str(stem_audio))
-                stem_y=None
-                try:
-                    stem_duration=float(sf.info(str(stem_audio)).duration)
-                except Exception:
-                    stem_y,stem_duration=self.load_wave(stem_audio)
-                if abs(stem_duration-duration)>.15:raise ValueError('Vocal stem timeline mismatch')
-                override_key=meta.get('cached_embedding_key') if meta.get('model')=='htdemucs_restored' else None
-                if override_key and (self.cache_dir/(override_key+'.npz')).is_file():
-                    stem_key=override_key
-                else:
-                    stem_payload={'model':self.checkpoint_hash,'vocal':stem_sha,'preprocessing':self.preprocessing}
-                    if self.cache_schema is not None:stem_payload['v8']=self.cache_schema
-                    stem_key=digest_json(stem_payload)
-                stem_cache=self.cache_dir/(stem_key+'.npz')
-                stem_local=None
-                if stem_cache.exists():
-                    try:
-                        with np.load(stem_cache,allow_pickle=False) as saved:
-                            stem_embedding=saved['embeddings'];stem_starts=saved['starts'].tolist()
-                            expected_v_frames=len(stem_starts)*self.local_frames
-                            has_v_disk=self.is_v8 and v8_vocal_idx is not None and v8_vocal_idx.has_valid_memmap(song_id,expected_v_frames)
-                            if not has_v_disk and 'local_embeddings' in saved.files:
-                                stem_local=saved['local_embeddings']
-                        if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),self.embedding_dim)
-                            or not np.isfinite(stem_embedding).all() or not len(stem_starts)
-                            or not np.isfinite(stem_starts).all() or np.any(np.diff(stem_starts)<=0)
-                            or (self.is_v8 and not has_v_disk and (stem_local is None or stem_local.ndim!=2 or stem_local.shape!=(len(stem_starts)*self.local_frames,self.embedding_dim)))):
-                            raise ValueError('Vocal embedding cache lỗi: '+str(stem_cache))
-                    except Exception:
-                        stem_cache.unlink(missing_ok=True)
-                        stem_local=None
-                if not stem_cache.exists():
-                    if stem_y is None:
-                        stem_y,stem_duration=self.load_wave(stem_audio)
-                    stem_cqts,stem_starts=self.extract_cqts(stem_y)
-                    stem_embedding,stem_local=self.encode_cqt_list(stem_cqts)
-                    temporary=stem_cache.with_suffix('.tmp')
-                    with temporary.open('wb') as stream:
-                        save_kwargs={'embeddings':stem_embedding,'starts':stem_starts}
-                        if self.is_v8:save_kwargs['local_embeddings']=stem_local
-                        np.savez_compressed(stream,**save_kwargs)
-                    temporary.replace(stem_cache)
-                if (stem_embedding.ndim!=2 or stem_embedding.shape!=(len(stem_starts),self.embedding_dim)
-                    or not np.isfinite(stem_embedding).all() or not len(stem_starts)
-                    or not np.isfinite(stem_starts).all() or np.any(np.diff(stem_starts)<=0)):
-                    raise ValueError('Vocal embedding cache lỗi: '+str(stem_cache))
-                if self.is_v8 and v8_vocal_idx is not None:
-                    v8_vocal_idx.add_song(song_id,stem_embedding,local_embeddings=stem_local,expected_local_frames=len(stem_starts)*self.local_frames)
-                    stem_local=None
-                updated[song_id]['vocal_embeddings']=stem_embedding
-                updated[song_id]['vocal_sha256']=stem_sha
-                updated[song_id]['vocal_local_embeddings']=stem_local
-                updated[song_id]['vocal_starts']=stem_starts
-                if self.search_mode not in {'embedding','v8_sota'}:
-                    updated[song_id]['vocal_melody']=self.melody_cache.get(stem_sha,lambda p=stem_audio,y=stem_y: y if y is not None else self.load_wave(p)[0])
-                updated[song_id]['vocal_source']=meta.get('model','external')
             if cancel_event and idx%10==0:
                 self.songs=dict(updated)
         if cancel_event and cancel_event.is_set():
-            self.indexing_status={**self.indexing_status,'active':False}
+            self.indexing_status={**self.indexing_status,'active':False,'phase':'idle'}
             return None
-        if v8_idx is not None:
-            v8_idx.build()
-            v8_idx.preload_ram_cache()
-            if self.device.type=='cuda':
-                v8_idx.preload_cuda_cache(self.device,updated,'embeddings')
-        if v8_vocal_idx is not None and v8_vocal_idx.song_count>0:
-            v8_vocal_idx.build()
-            v8_vocal_idx.preload_ram_cache()
-            if self.device.type=='cuda':
-                v8_vocal_idx.preload_cuda_cache(self.device,updated,'vocal_embeddings')
-        else:
-            v8_vocal_idx=None
+        self.indexing_status={**self.indexing_status,'phase':'building_index','done':total,'percent':96,'current':'Đang dựng chỉ mục FAISS…','embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2)}
+        v8_idx,v8_vocal_idx=self._finalize_v8_indices(v8_idx,v8_vocal_idx,updated)
         self.v8_index=v8_idx
         self.v8_vocal_index=v8_vocal_idx
         self.songs=updated
@@ -674,10 +728,134 @@ class DemoEngine:
         self.info['v8_index_backend']=v8_idx.backend if v8_idx is not None else None
         self.info['vocal_songs']=sum('vocal_embeddings' in song for song in updated.values())
         self.info['vocal_ranking_enabled']=bool(updated) and self.info['vocal_songs']==len(updated)
-        self.indexing_status={'active':False,'corpus_source':self.corpus_source,'done':total,'total':total,'current':'','error':None}
         self.save_index()
         self._prewarm_runtime()
+        self.indexing_status={'active':False,'phase':'done','corpus_source':self.corpus_source,'done':total,'total':total,'percent':100,'current':'','embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2),'error':None}
         return self.library()
+
+    def upsert_files(self,filenames,corpus_source=None,cancel_event=None):
+        t0=time.perf_counter()
+        target=corpus_source if corpus_source in {'demo_library','catalog'} else self.corpus_source
+        if target!=self.corpus_source or not self.songs:
+            return self.rebuild(target,cancel_event=cancel_event)
+        base_dir=DATA_ROOT/('catalog_library' if target=='catalog' else 'library')
+        manifest=self._load_catalog_manifest() if target=='catalog' else {}
+        paths=[]
+        seen=set()
+        for raw_name in (filenames or []):
+            name=Path(str(raw_name).replace('\\','/')).name
+            if not name or name in seen:continue
+            candidate=(base_dir/name)
+            if candidate.is_file() and candidate.suffix.lower() in AUDIO_EXTENSIONS:
+                seen.add(name);paths.append(candidate)
+        if not paths:
+            self.indexing_status={'active':False,'phase':'done','corpus_source':target,'done':0,'total':0,'percent':100,'current':'','embedded_new':0,'cached_reused':0,'failed_count':0,'failed':[],'elapsed_seconds':0.0,'error':None}
+            return self.library()
+        total=len(paths)
+        embedded_new=0
+        cached_reused=0
+        failed=[]
+        updated=dict(self.songs)
+        affected_sids=set()
+        v8_idx,v8_vocal_idx=self._make_v8_indices()
+        self.indexing_status={'active':True,'phase':'embedding','corpus_source':target,'done':0,'total':total,'percent':0,'current':paths[0].name,'embedded_new':0,'cached_reused':0,'failed_count':0,'failed':[],'elapsed_seconds':0.0,'error':None}
+        for idx,path in enumerate(paths,1):
+            if cancel_event and cancel_event.is_set():
+                self.indexing_status={**self.indexing_status,'active':False,'phase':'idle'}
+                return None
+            self.indexing_status={'active':True,'phase':'embedding','corpus_source':target,'done':idx-1,'total':total,'percent':round(((idx-1)/max(1,total))*90),'current':path.name,'embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2),'error':None}
+            try:
+                song_id,entry,was_cached=self._index_single_path(path,manifest,v8_idx,v8_vocal_idx)
+                updated[song_id]=entry
+                affected_sids.add(song_id)
+                if was_cached:cached_reused+=1
+                else:embedded_new+=1
+            except Exception as err:
+                print(f'Upsert audio error {path.name}: {err}',flush=True)
+                failed.append({'file':path.name,'error':str(err)})
+                continue
+        if cancel_event and cancel_event.is_set():
+            self.indexing_status={**self.indexing_status,'active':False,'phase':'idle'}
+            return None
+        self.indexing_status={**self.indexing_status,'phase':'building_index','done':total,'percent':95,'current':'Đang cập nhật chỉ mục FAISS…','embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2)}
+        if self.is_v8:
+            v8_idx,v8_vocal_idx=self._rebuild_v8_from_songs(
+                updated,
+                prev_v8_idx=self.v8_index,
+                prev_v8_vocal_idx=self.v8_vocal_index,
+                warm_only_sids=affected_sids,
+                exclude_sids=affected_sids,
+            )
+            self.v8_index=v8_idx
+            self.v8_vocal_index=v8_vocal_idx
+        self.songs=updated
+        self.info['v8_index_backend']=self.v8_index.backend if self.v8_index is not None else None
+        self.info['vocal_songs']=sum('vocal_embeddings' in song for song in updated.values())
+        self.info['vocal_ranking_enabled']=bool(updated) and self.info['vocal_songs']==len(updated)
+        self.save_index()
+        self.indexing_status={'active':False,'phase':'done','corpus_source':target,'done':total,'total':total,'percent':100,'current':'','embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2),'error':None}
+        return self.library()
+
+    def start_background_upsert(self,filenames,corpus_source=None):
+        with self._rebuild_lock:
+            target=corpus_source if corpus_source in {'demo_library','catalog'} else self.corpus_source
+            self._rebuild_cancel.set()
+            if self._bg_thread and self._bg_thread.is_alive():
+                self._bg_thread.join(timeout=1.5)
+            self._rebuild_cancel=threading.Event()
+            cancel=self._rebuild_cancel
+            total=len(filenames or [])
+            self.indexing_status={'active':True,'phase':'preparing','corpus_source':target,'done':0,'total':total,'percent':0,'current':'Đang chuẩn bị embedding…','embedded_new':0,'cached_reused':0,'failed_count':0,'failed':[],'elapsed_seconds':0.0,'error':None}
+            def worker():
+                try:
+                    self.upsert_files(filenames,corpus_source=target,cancel_event=cancel)
+                except Exception as err:
+                    self.indexing_status={'active':False,'phase':'error','corpus_source':target,'done':0,'total':total,'percent':0,'current':'','embedded_new':0,'cached_reused':0,'failed_count':1,'failed':[{'file':'','error':str(err)}],'elapsed_seconds':0.0,'error':str(err)}
+                    print(f'Background upsert error: {err}',flush=True)
+            self._bg_thread=threading.Thread(target=worker,daemon=True)
+            self._bg_thread.start()
+            return self.indexing_status
+
+    def remove_songs(self,catalog_track_ids=None,song_ids=None,filenames=None,corpus_source=None):
+        t0=time.perf_counter()
+        target=corpus_source if corpus_source in {'demo_library','catalog'} else self.corpus_source
+        tid_set={str(x).strip() for x in (catalog_track_ids or []) if str(x).strip()}
+        sid_set={str(x).strip() for x in (song_ids or []) if str(x).strip()}
+        name_set={Path(str(x).replace('\\','/')).name.lower() for x in (filenames or []) if str(x).strip()}
+        stem_set={Path(n).stem.lower() for n in name_set}
+        removed=[]
+        kept={}
+        for sid,song in self.songs.items():
+            song_path=song.get('path')
+            song_fname=song_path.name.lower() if song_path is not None else ''
+            song_stem=song_path.stem.lower() if song_path is not None else ''
+            song_tid=str(song.get('catalog_track_id') or '').strip()
+            match=(
+                sid in sid_set
+                or (song_tid and song_tid in tid_set)
+                or (song_fname and song_fname in name_set)
+                or (song_stem and song_stem in stem_set)
+            )
+            if match:
+                removed.append({'song_id':sid,'title':song.get('title',''),'catalog_track_id':song_tid or None})
+            else:
+                kept[sid]=song
+        if removed:
+            if self.is_v8:
+                v8_idx,v8_vocal_idx=self._rebuild_v8_from_songs(
+                    kept,
+                    prev_v8_idx=self.v8_index,
+                    prev_v8_vocal_idx=self.v8_vocal_index,
+                    warm_only_sids=set(),
+                )
+                self.v8_index=v8_idx
+                self.v8_vocal_index=v8_vocal_idx
+            self.songs=kept
+            self.info['v8_index_backend']=self.v8_index.backend if self.v8_index is not None else None
+            self.info['vocal_songs']=sum('vocal_embeddings' in song for song in kept.values())
+            self.info['vocal_ranking_enabled']=bool(kept) and self.info['vocal_songs']==len(kept)
+            self.save_index()
+        return {'removed_count':len(removed),'removed':removed,'remaining':len(self.songs),'corpus_source':target,'elapsed_seconds':round(time.perf_counter()-t0,2)}
 
     def _prewarm_runtime(self):
         try:
@@ -1215,9 +1393,9 @@ class DemoEngine:
                 score=fusion[sid]
             item['rank_score']=score
             if use_v8 and mode in {'embedding','v8_sota','cascade'}:
-                item['confidence_score']=float(np.clip((score-0.12)/0.63,0.15,0.99))
+                item['confidence_score']=float(np.clip((score-0.12)/0.63,0.0,0.99))
             else:
-                item['confidence_score']=float(np.clip(score,0.15,0.99))
+                item['confidence_score']=float(np.clip(score,0.0,0.99))
             # For clients predating branch scores, preserve local_score as backbone cosine.
             clip_seconds=min(30.,max(1.,item['match_end']-item['match_start']))
             item['excerpt_url']=f'/clip/{sid}?start={item["match_start"]:.3f}&duration={clip_seconds:.3f}'

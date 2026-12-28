@@ -28,7 +28,13 @@ router.get(
 router.post(
   '/checkout/orders',
   protect,
+  rateLimit({ limit: 20 }),
   respond((r) => extras.createCheckoutOrder(r.user, r.body), 201),
+);
+router.post(
+  '/checkout/webhooks/:provider',
+  rateLimit({ limit: 120 }),
+  respond((r) => extras.confirmPaymentWebhook(r.params.provider, r.rawBody, r.get('x-sonara-signature'), r.body)),
 );
 router.get(
   '/billing/history',

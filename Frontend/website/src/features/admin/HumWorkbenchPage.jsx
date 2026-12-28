@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   Mic, Square, Upload, RefreshCw, Play, Pause, Search, CheckCircle2, Plus, Trash2,
   Edit3, Sliders, Cpu, Layers, Database, Radio, ArrowRight, RotateCcw,
-  Download, Volume2, Sparkles, Check, ChevronDown, X, ExternalLink
+  Download, Volume2, Sparkles, Check, ChevronDown, X, ExternalLink, AlertTriangle, Music2, Loader2
 } from 'lucide-react';
 import {
   PageHead, Panel, Stat, Table, Button, Field, Confirm, Pager,
@@ -78,6 +78,8 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchElapsed, setSearchElapsed] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [statusError, setStatusError] = useState(false);
 
@@ -97,7 +99,18 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
 
   const [result, setResult] = useState(null);
   const [showTop20, setShowTop20] = useState(false);
+  const [resultQuery, setResultQuery] = useState('');
   const [lastHeadersMeta, setLastHeadersMeta] = useState(null);
+
+  useEffect(() => {
+    if (!searching) return undefined;
+    const started = performance.now();
+    setSearchElapsed(0);
+    const id = setInterval(() => {
+      setSearchElapsed((performance.now() - started) / 1000);
+    }, 100);
+    return () => clearInterval(id);
+  }, [searching]);
 
   // Feedback form state
   const [correctSongId, setCorrectSongId] = useState('');
@@ -109,9 +122,25 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   const [labCascadeK, setLabCascadeK] = useState(0);
 
   const recRef = useRef(null);
+  const searchAbortRef = useRef(null);
   const feedbackPanelRef = useRef(null);
   const labModelSelectId = useId();
   const corpusSelectId = useId();
+
+  useEffect(() => () => {
+    searchAbortRef.current?.abort();
+  }, []);
+
+  const cancelSearch = useCallback(() => {
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+    setSearching(false);
+    setBusy(false);
+    setStatusError(false);
+    setStatusMsg('Đã hủy tìm kiếm.');
+  }, []);
 
   useEffect(() => {
     if (activeConfig && !selectedModelCode) {
@@ -273,7 +302,11 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
 
   const runSearch = async (cascadeK = labCascadeK) => {
     if (!queryBlob || busy || recording) return;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setBusy(true);
+    setSearching(true);
     setStatusError(false);
     setFeedbackSavedMsg('');
     setStatusMsg(cascadeK === 40 ? 'Đang tìm lại với K = 40…' : 'Đang phân tích giai điệu và đối chiếu thư viện…');
@@ -289,41 +322,68 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
         bandpass,
         noise_reduction: Number(noiseReduction) || 0,
       }));
-      const res = await api('/admin/hum/test-search', { method: 'POST', body: form });
+      const res = await api('/admin/hum/test-search', { method: 'POST', body: form, signal: controller.signal });
+      if (controller.signal.aborted) return;
       setResult(res);
       setShowTop20(false);
+      setResultQuery('');
       setLastHeadersMeta({ cascadeK, searchMode, modelCode: selectedModelCode });
       setCorrectSongId('');
       setConfirmWrong(false);
       setStatusMsg('Đã so khớp xong. Nghe đoạn gợi ý để kiểm tra độ chính xác.');
       onReloadAll?.();
     } catch (err) {
-      setStatusError(true);
-      setStatusMsg(err?.message || 'Không thể thực hiện tìm kiếm.');
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        setStatusError(false);
+        setStatusMsg('Đã hủy tìm kiếm.');
+      } else {
+        setStatusError(true);
+        setStatusMsg(err?.message || 'Không thể thực hiện tìm kiếm.');
+      }
     } finally {
-      setBusy(false);
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+        setSearching(false);
+        setBusy(false);
+      }
     }
   };
 
   const runSelfTest = async () => {
     if (busy || recording) return;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setBusy(true);
+    setSearching(true);
     setStatusError(false);
     setStatusMsg('Đang chạy Self-test pipeline bằng đoạn MP3 gốc…');
     try {
       const res = await api('/admin/hum/self-test', {
         method: 'POST',
         body: { corpus_source: corpusSource, model_code: selectedModelCode },
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       setResult(res);
       setShowTop20(false);
+      setResultQuery('');
       setLastHeadersMeta(null);
       setStatusMsg('Pipeline kiểm tra hoàn tất. Bạn có thể thử thu giọng humming thật ngay bên trái.');
     } catch (err) {
-      setStatusError(true);
-      setStatusMsg(err?.message || 'Không chạy được Self-test.');
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        setStatusError(false);
+        setStatusMsg('Đã hủy tìm kiếm.');
+      } else {
+        setStatusError(true);
+        setStatusMsg(err?.message || 'Không chạy được Self-test.');
+      }
     } finally {
-      setBusy(false);
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+        setSearching(false);
+        setBusy(false);
+      }
     }
   };
 
@@ -352,8 +412,33 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
     }
   };
 
-  const displayedResults = result?.top20_results || result?.results || [];
-  const visibleResults = showTop20 ? displayedResults : displayedResults.slice(0, 5);
+  const displayedResults = useMemo(
+    () => result?.top20_results || result?.results || [],
+    [result]
+  );
+  const normalizedQuery = resultQuery.trim().toLowerCase();
+  const indexedResults = useMemo(
+    () => displayedResults.map((item, idx) => ({ item, finalRank: idx + 1 })),
+    [displayedResults]
+  );
+  const filteredResults = useMemo(() => {
+    if (!normalizedQuery) return indexedResults;
+    const cleanRank = normalizedQuery.replace(/^#/, '');
+    return indexedResults.filter(({ item, finalRank }) => {
+      const hay = `${item.title || ''} ${item.artist || ''} #${finalRank} ${finalRank} t1 #${item.first_stage_rank ?? ''} t2 #${item.pre_f0_rank ?? ''}`.toLowerCase();
+      return hay.includes(normalizedQuery) || (cleanRank && String(finalRank) === cleanRank);
+    });
+  }, [indexedResults, normalizedQuery]);
+  const visibleResults = normalizedQuery
+    ? filteredResults
+    : (showTop20 ? indexedResults : indexedResults.slice(0, 5));
+  const filteredCoarseTop20 = useMemo(() => {
+    const list = result?.coarse_top20 || [];
+    if (!normalizedQuery) return list;
+    return list.filter(item =>
+      `${item.title || ''} #${item.first_stage_rank ?? ''} ${item.first_stage_rank ?? ''}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [result?.coarse_top20, normalizedQuery]);
   const canRetryK40 = result && lastHeadersMeta?.cascadeK === 20 && ['cascade', 'neural'].some(k => (result.search_mode || '').includes(k));
 
   return (
@@ -543,10 +628,11 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
           {/* Action Row */}
           <div className="ad-actions">
             <Button variant="primary" disabled={!queryBlob || busy || recording} onClick={() => runSearch()}>
-              <Search size={15} /> {busy ? 'Đang đối chiếu…' : 'Tìm trong thư viện'}
+              {searching ? <Loader2 size={15} className="ad-hum-spin" /> : <Search size={15} />}
+              {searching ? `Đang đối chiếu… (${searchElapsed.toFixed(1)}s)` : 'Tìm trong thư viện'}
             </Button>
             <Button disabled={busy || recording} onClick={runSelfTest}>
-              <Play size={15} /> Self-test bằng MP3 gốc
+              {searching ? <Loader2 size={15} className="ad-hum-spin" /> : <Play size={15} />} Self-test bằng MP3 gốc
             </Button>
           </div>
 
@@ -579,7 +665,31 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
             Python QBH đang lập chỉ mục nền trên CPU ({modelsData.engine_indexing.done}/{modelsData.engine_indexing.total} · {modelsData.engine_indexing.current}).
           </div>
         )}
-        {!result ? (
+        {searching ? (
+          <div className="ad-hum-searching-box" role="status" aria-live="polite">
+            <div className="ad-hum-spinner-ring" aria-hidden="true" />
+            <h3>Đang tìm bài hát trong thư viện…</h3>
+            <p>{statusMsg || 'Hệ thống đang phân tích giai điệu và đối chiếu với chỉ mục AI.'}</p>
+            <div className="ad-hum-searching-meta">
+              <span className="ad-mono-pill">{searchElapsed.toFixed(1)}s</span>
+              <span className="ad-mono-pill">{currentModelObj?.name?.split('·')[0]?.trim() || selectedModelCode || 'QBH'}</span>
+              <span className="ad-mono-pill">{searchMode}</span>
+            </div>
+            {searchElapsed >= 15 && (
+              <div className="ad-hum-slow-hint">
+                <AlertTriangle size={14} />
+                <span>
+                  {modelsData?.engine_indexing?.active
+                    ? `Engine đang lập chỉ mục nền (${modelsData.engine_indexing.done}/${modelsData.engine_indexing.total} bài). Bạn có thể đợi thêm hoặc hủy tìm.`
+                    : 'Đang mất lâu hơn bình thường (có thể do trích cache F0 lần đầu cho bài mới hoặc GPU đang bận). Bạn có thể đợi thêm hoặc bấm Hủy tìm.'}
+                </span>
+              </div>
+            )}
+            <Button onClick={cancelSearch}>
+              <X size={14} /> Hủy tìm
+            </Button>
+          </div>
+        ) : !result ? (
           <div className="ad-hum-empty-results">
             <Radio size={28} />
             <h3>Sẵn sàng kiểm thử giai điệu</h3>
@@ -688,31 +798,72 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
 
             {/* Coarse Top 20 before DTW/CNN reranking */}
             {!!result.coarse_top20?.length && (
-              <details className="ad-hum-details">
+              <details className="ad-hum-details" open={Boolean(normalizedQuery && filteredCoarseTop20.length > 0)}>
                 <summary>
-                  <span>Top {result.coarse_top20.length} trước khi xếp hạng lại (Recall Stage 1)</span>
+                  <span>
+                    Top {result.coarse_top20.length} trước khi xếp hạng lại (Recall Stage 1)
+                    {normalizedQuery ? ` · Khớp ${filteredCoarseTop20.length}/${result.coarse_top20.length}` : ''}
+                  </span>
                   <ChevronDown size={15} />
                 </summary>
                 <ol className="ad-hum-coarse-list">
-                  {result.coarse_top20.map(item => (
+                  {filteredCoarseTop20.length > 0 ? filteredCoarseTop20.map(item => (
                     <li key={item.song_id}>
                       <span>#{item.first_stage_rank} {item.title}</span>
                       <code>{Number(item.embedding_score).toFixed(4)}</code>
                     </li>
-                  ))}
+                  )) : (
+                    <li style={{ opacity: 0.7 }}>Không có bài nào trong Recall Stage 1 khớp từ khóa “{resultQuery}”.</li>
+                  )}
                 </ol>
               </details>
             )}
 
+            {/* Quick Search inside returned results */}
+            {displayedResults.length > 0 && (
+              <div className="ad-hum-result-search">
+                <div className="ad-hum-result-search-input">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    value={resultQuery}
+                    onChange={e => setResultQuery(e.target.value)}
+                    placeholder={`Tìm trong ${displayedResults.length} kết quả (tên bài, nghệ sĩ hoặc #hạng)…`}
+                    aria-label="Tìm trong danh sách kết quả"
+                  />
+                  {resultQuery && (
+                    <button
+                      type="button"
+                      className="ad-hum-search-clear"
+                      onClick={() => setResultQuery('')}
+                      aria-label="Xóa từ khóa tìm kiếm"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                <span className="ad-hum-result-count">
+                  {normalizedQuery
+                    ? `Khớp ${filteredResults.length} / ${displayedResults.length} bài`
+                    : `Hiển thị ${visibleResults.length} / ${displayedResults.length} bài`}
+                </span>
+              </div>
+            )}
+
             {/* Ranked Song Cards */}
             <div className="ad-hum-match-list">
-              {visibleResults.map((item, idx) => {
-                const finalRank = idx + 1;
+              {visibleResults.length === 0 ? (
+                <div className="ad-hum-no-filter-match">
+                  <Search size={18} />
+                  <span>Không tìm thấy bài hát nào khớp “<strong>{resultQuery}</strong>” trong {displayedResults.length} kết quả trả về.</span>
+                  <button type="button" className="ad-text-link" onClick={() => setResultQuery('')}>Xóa lọc</button>
+                </div>
+              ) : visibleResults.map(({ item, finalRank }) => {
                 const s1Rank = item.first_stage_rank;
                 const s2Rank = item.pre_f0_rank;
                 const f0Delta = s2Rank != null ? s2Rank - finalRank : 0;
                 return (
-                  <article key={`${item.song_id}-${idx}`} className={`ad-hum-match-card ${idx === 0 ? 'is-top1' : ''}`}>
+                  <article key={`${item.song_id}-${finalRank}`} className={`ad-hum-match-card ${finalRank === 1 ? 'is-top1' : ''}`}>
                     <div className="ad-hum-match-rank">{String(finalRank).padStart(2, '0')}</div>
                     <div className="ad-hum-match-main">
                       <div className="ad-hum-match-title-row">
@@ -767,7 +918,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
             </div>
 
             <div className="ad-actions">
-              {displayedResults.length > 5 && (
+              {!normalizedQuery && displayedResults.length > 5 && (
                 <Button onClick={() => setShowTop20(v => !v)}>
                   {showTop20 ? 'Thu gọn về Top 5' : `Xem tới Top ${displayedResults.length}`}
                 </Button>
@@ -828,9 +979,316 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
 }
 
 /* ============================================================================
+ * SHARED: LIVE EMBEDDING PROGRESS BAR + ADD SONGS & EMBED MODAL
+ * ========================================================================== */
+function EmbeddingProgressCard({ status, engineOnline, onDismiss }) {
+  if (!status) return null;
+  const {
+    active, phase = 'idle', done = 0, total = 0, percent = 0,
+    current = '', embedded_new = 0, cached_reused = 0, failed_count = 0,
+    elapsed_seconds = 0, error = null, corpus_source = '',
+  } = status;
+  if (!active && !['done', 'error'].includes(phase)) return null;
+
+  const safePct = Math.max(0, Math.min(100, Number(percent) || (total > 0 ? Math.round((done / total) * 100) : active ? 5 : 100)));
+  const isError = phase === 'error' || Boolean(error);
+  const isDone = !active && phase === 'done' && !isError;
+  const phaseLabel = isError
+    ? 'Embedding gặp lỗi'
+    : isDone
+      ? `Hoàn tất embedding ${total > 0 ? `${total} bài` : ''}`
+      : phase === 'building_index'
+        ? 'Đang cập nhật chỉ mục FAISS'
+        : phase === 'preparing'
+          ? 'Đang chuẩn bị dữ liệu'
+          : total === 1
+            ? 'Đang embedding 1 bài hát'
+            : `Đang embedding ${total > 0 ? `${total} bài hát` : ''}`;
+
+  const corpusLabel = corpus_source === 'demo_library' ? 'Thư viện MP3 Demo' : corpus_source === 'catalog' ? 'Catalog DB MongoDB' : '';
+
+  return (
+    <div
+      className={`ad-hum-progress-card ${isDone ? 'is-done' : ''} ${isError ? 'is-error' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="ad-hum-progress-head">
+        <div className="ad-hum-progress-title">
+          {isError ? (
+            <AlertTriangle size={16} />
+          ) : isDone ? (
+            <CheckCircle2 size={16} />
+          ) : (
+            <span className="ad-hum-pulse-dot" aria-hidden="true" />
+          )}
+          <strong>{phaseLabel}</strong>
+          {corpusLabel && <span className="ad-badge archived">{corpusLabel}</span>}
+          {!engineOnline && <span className="ad-badge unreleased">Engine đang offline</span>}
+        </div>
+        <div className="ad-hum-progress-meta">
+          <code className="ad-hum-progress-pct">{safePct}%</code>
+          {!active && onDismiss && (
+            <button type="button" className="ad-hum-close-preview" onClick={onDismiss} aria-label="Ẩn thanh tiến trình">
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="ad-hum-progress-track" aria-hidden="true">
+        <div
+          className={`ad-hum-progress-fill ${isDone ? 'is-done' : ''} ${isError ? 'is-error' : ''} ${active ? 'is-animated' : ''}`}
+          style={{ width: `${safePct}%` }}
+        />
+      </div>
+
+      <div className="ad-hum-progress-foot">
+        <span className="ad-hum-progress-current">
+          {isError
+            ? error || 'Có lỗi xảy ra khi embedding.'
+            : current || (isDone ? 'Sẵn sàng tìm kiếm bằng Humming.' : 'Đang khởi tạo…')}
+        </span>
+        <div className="ad-hum-progress-stats">
+          {total > 0 && <span>Tiến độ: <code>{done}/{total}</code></span>}
+          {embedded_new > 0 && <span>Mới embed: <code>{embedded_new}</code></span>}
+          {cached_reused > 0 && <span>Dùng cache: <code>{cached_reused}</code></span>}
+          {failed_count > 0 && <span className="is-err">Lỗi: <code>{failed_count}</code></span>}
+          {elapsed_seconds > 0 && <span>Thời gian: <code>{Number(elapsed_seconds).toFixed(1)}s</code></span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AddSongsEmbedModal({ open, defaultCorpus, onClose, onUploaded }) {
+  const notice = useNotice();
+  const [files, setFiles] = useState([]);
+  const [targetCorpus, setTargetCorpus] = useState(defaultCorpus || 'catalog');
+  const [title, setTitle] = useState('');
+  const [artist, setArtist] = useState('');
+  const [genre, setGenre] = useState('V-Pop');
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadPct, setUploadPct] = useState(null);
+  const [errMsg, setErrMsg] = useState('');
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (open) {
+      setTargetCorpus(defaultCorpus || 'catalog');
+      setFiles([]);
+      setTitle('');
+      setArtist('');
+      setGenre('V-Pop');
+      setUploadPct(null);
+      setErrMsg('');
+    }
+  }, [open, defaultCorpus]);
+
+  const addSelectedFiles = (rawList) => {
+    const allowed = /\.(mp3|wav|flac|ogg|m4a)$/i;
+    const valid = Array.from(rawList || []).filter(f => allowed.test(f.name));
+    if (!valid.length) {
+      setErrMsg('Vui lòng chọn tệp audio hợp lệ (.mp3, .wav, .flac, .ogg, .m4a).');
+      return;
+    }
+    setErrMsg('');
+    setFiles(prev => {
+      const next = [...prev];
+      for (const f of valid) {
+        if (!next.some(x => x.name === f.name && x.size === f.size)) next.push(f);
+      }
+      if (next.length === 1 && prev.length === 0) {
+        const stem = next[0].name.replace(/\.[^.]+$/, '');
+        if (stem.includes(' - ')) {
+          const [a, ...rest] = stem.split(' - ');
+          setArtist(a.trim());
+          setTitle(rest.join(' - ').trim());
+        } else {
+          setTitle(stem);
+        }
+      }
+      return next;
+    });
+  };
+
+  const removeFileAt = (idx) => {
+    setFiles(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const busy = uploadPct !== null;
+
+  const submit = async () => {
+    if (!files.length || busy) return;
+    setErrMsg('');
+    const form = new FormData();
+    files.forEach(f => form.append('songs', f));
+    form.append('target_corpus', targetCorpus);
+    form.append('add_to_catalog', 'true');
+    if (files.length === 1 && title.trim()) form.append('title', title.trim());
+    if (artist.trim()) form.append('artist', artist.trim());
+    if (genre.trim()) form.append('genre', genre.trim());
+    setUploadPct(0);
+    try {
+      const res = await uploadWithProgress('/admin/hum/songs/upload', form, setUploadPct);
+      notice(
+        `Đã tải lên ${res.uploaded?.length || files.length} bài và bắt đầu chuyển sang embedding${res.engine_synced ? ' trên Python QBH' : ' (đã lưu sẵn, chờ engine online)'}.`
+      );
+      onUploaded?.(targetCorpus, res);
+      onClose?.();
+    } catch (err) {
+      setErrMsg(err?.message || 'Không tải lên được bài hát.');
+    } finally {
+      setUploadPct(null);
+    }
+  };
+
+  return (
+    <Confirm
+      open={open}
+      title="Thêm bài hát mới & Chuyển sang Embedding"
+      onClose={() => { if (!busy) onClose?.(); }}
+      onConfirm={submit}
+      busy={busy}
+      label={busy ? `Đang tải lên ${uploadPct}%…` : files.length > 1 ? `Tải lên & Embedding ${files.length} bài` : 'Tải lên & Embedding'}
+    >
+      <div className="ad-hum-modal-form">
+        <p style={{ margin: 0, fontSize: 13, opacity: 0.85 }}>
+          Chọn 1 hoặc nhiều file audio từ máy. Hệ thống sẽ tải lên và tự động chạy embedding ngay, đồng thời hiển thị tiến trình trực tiếp.
+        </p>
+
+        <div className="ad-hum-source-tabs" style={{ margin: 0 }}>
+          <button
+            type="button"
+            className={targetCorpus === 'catalog' ? 'is-active' : ''}
+            disabled={busy}
+            onClick={() => setTargetCorpus('catalog')}
+          >
+            <Database size={14} /> Catalog DB MongoDB (Khuyên dùng)
+          </button>
+          <button
+            type="button"
+            className={targetCorpus === 'demo_library' ? 'is-active' : ''}
+            disabled={busy}
+            onClick={() => setTargetCorpus('demo_library')}
+          >
+            <Layers size={14} /> Thư viện MP3 Demo
+          </button>
+        </div>
+
+        <div
+          className={`ad-hum-dropzone ${dragOver ? 'is-over' : ''}`}
+          onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={e => {
+            e.preventDefault();
+            setDragOver(false);
+            if (!busy) addSelectedFiles(e.dataTransfer.files);
+          }}
+          onClick={() => { if (!busy) inputRef.current?.click(); }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && !busy) inputRef.current?.click(); }}
+        >
+          <Upload size={22} />
+          <div>
+            <strong>Kéo thả file audio vào đây hoặc nhấn để chọn</strong>
+            <small>Hỗ trợ MP3, WAV, FLAC, OGG, M4A · Có thể chọn nhiều bài cùng lúc</small>
+          </div>
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept=".mp3,.wav,.flac,.ogg,.m4a"
+            hidden
+            onChange={e => {
+              addSelectedFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </div>
+
+        {files.length > 0 && (
+          <div className="ad-hum-upload-list">
+            <div className="ad-hum-upload-list-head">
+              <span>Đã chọn <strong>{files.length}</strong> tệp audio</span>
+              {!busy && (
+                <button type="button" className="ad-text-link" onClick={() => setFiles([])}>Xóa tất cả</button>
+              )}
+            </div>
+            <ul>
+              {files.map((f, idx) => (
+                <li key={`${f.name}-${f.size}`}>
+                  <span className="truncate"><Music2 size={13} /> {f.name}</span>
+                  <div className="ad-hum-upload-item-right">
+                    <code>{formatBytes(f.size)}</code>
+                    {!busy && (
+                      <button type="button" aria-label={`Bỏ chọn ${f.name}`} onClick={() => removeFileAt(idx)}>
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {files.length === 1 && (
+          <div className="ad-grid-2">
+            <Field label="Tên bài hát">
+              <input value={title} disabled={busy} onChange={e => setTitle(e.target.value)} placeholder="Tên hiển thị của bài hát" />
+            </Field>
+            <Field label="Nghệ sĩ">
+              <input value={artist} disabled={busy} onChange={e => setArtist(e.target.value)} placeholder="Tên nghệ sĩ (tùy chọn)" />
+            </Field>
+          </div>
+        )}
+
+        <Field label="Thể loại mặc định">
+          <select value={genre} disabled={busy} onChange={e => setGenre(e.target.value)}>
+            <option value="V-Pop">V-Pop</option>
+            <option value="Indie Việt">Indie Việt</option>
+            <option value="Ballad">Ballad</option>
+            <option value="Rap / Hip-Hop">Rap / Hip-Hop</option>
+            <option value="R&B">R&amp;B</option>
+            <option value="Acoustic">Acoustic</option>
+            <option value="Quốc tế">Quốc tế</option>
+            <option value="Khác">Khác</option>
+          </select>
+        </Field>
+
+        {busy && (
+          <div className="ad-hum-progress-track" aria-label="Tiến trình tải file">
+            <div className="ad-hum-progress-fill is-animated" style={{ width: `${uploadPct}%` }} />
+          </div>
+        )}
+
+        {errMsg && (
+          <div className="ad-hum-status is-error" role="alert">
+            <AlertTriangle size={15} style={{ display: 'inline', marginRight: 6, verticalAlign: 'text-bottom' }} />
+            {errMsg}
+          </div>
+        )}
+      </div>
+    </Confirm>
+  );
+}
+
+/* ============================================================================
  * TAB 2: NẠP BÀI HÁT HÀNG LOẠT & TÍCH CHỌN CHỈ MỤC (BATCH + OFFSET #301, #302)
  * ========================================================================== */
-function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
+function HumBatchIndexing({
+  statsData,
+  preferredSource,
+  indexingStatus,
+  engineOnline,
+  showProgressBanner,
+  refreshKey,
+  onDismissProgress,
+  onTriggerPoll,
+  onReloadStats,
+}) {
   const notice = useNotice();
   const [source, setSource] = useState(preferredSource || statsData?.active_corpus || 'catalog'); // 'catalog' | 'demo_library'
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'unindexed' | 'indexed'
@@ -852,11 +1310,11 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
   const [rangeTo, setRangeTo] = useState('');
   const [onlyUnindexed, setOnlyUnindexed] = useState(true);
 
-  const [selectedMap, setSelectedMap] = useState({}); // id -> { id, seq, title }
+  const [selectedMap, setSelectedMap] = useState({}); // id -> { id, seq, title, qbh_indexed }
   const lastClickedIdxRef = useRef(null);
   const [busyBatch, setBusyBatch] = useState(false);
-  const [uploadPct, setUploadPct] = useState(null);
-  const fileInputRef = useRef(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [removeTargets, setRemoveTargets] = useState(null); // array of { id, seq, title } | null
 
   const [playingRow, setPlayingRow] = useState(null);
   const [loadingPlayId, setLoadingPlayId] = useState('');
@@ -874,6 +1332,10 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
   const poolState = useResource(`/admin/hum/library-pool?${queryStr}`);
   const d = poolState.data;
   const items = d?.items || [];
+
+  useEffect(() => {
+    if (refreshKey > 0) poolState.reload();
+  }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const summary = d?.summary;
   const facets = d?.facets || { sources: [], genres: [], models: [] };
   const hasActiveFilters = Boolean(searchTerm.trim() || statusFilter !== 'all' || catalogFilter || genreFilter || modelFilter || sortOrder !== 'seq_asc');
@@ -915,7 +1377,7 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
           const r = await api(`/admin/songs/${row.id}/preview-session`, { method: 'POST' });
           url = r.url;
         } catch (err) {
-          if (row.audio_url && /^https?:\/\//i.test(row.audio_url)) {
+          if (row.audio_url && (/^https?:\/\//i.test(row.audio_url) || row.audio_url.startsWith('/'))) {
             url = row.audio_url;
           } else {
             throw err;
@@ -965,12 +1427,12 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
         const shouldSelect = !next[row.id];
         for (let i = start; i <= end; i++) {
           const item = items[i];
-          if (shouldSelect) next[item.id] = { id: item.id, seq: item.seq, title: item.title };
+          if (shouldSelect) next[item.id] = { id: item.id, seq: item.seq, title: item.title, qbh_indexed: Boolean(item.qbh_indexed) };
           else delete next[item.id];
         }
       } else {
         if (next[row.id]) delete next[row.id];
-        else next[row.id] = { id: row.id, seq: row.seq, title: row.title };
+        else next[row.id] = { id: row.id, seq: row.seq, title: row.title, qbh_indexed: Boolean(row.qbh_indexed) };
       }
       return next;
     });
@@ -984,7 +1446,7 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
       if (allSelected) {
         for (const it of items) delete next[it.id];
       } else {
-        for (const it of items) next[it.id] = { id: it.id, seq: it.seq, title: it.title };
+        for (const it of items) next[it.id] = { id: it.id, seq: it.seq, title: it.title, qbh_indexed: Boolean(it.qbh_indexed) };
       }
       return next;
     });
@@ -997,21 +1459,38 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
         method: 'POST',
         body: { source, ...payload },
       });
-      const rangeTxt = res.seq_range?.length ? `#${res.seq_range[0]}–#${res.seq_range[1]}` : '';
-      const dlInfo = source === 'catalog' && res.downloaded_now !== undefined
-        ? ` (tải mới ${res.downloaded_now}, giữ cache ${res.reused_cached || 0}${res.failed_count ? `, lỗi ${res.failed_count}` : ''})`
-        : '';
-      notice(
-        `${customLabel || 'Đã nạp thành công'} ${res.indexed_now} bài ${rangeTxt}${dlInfo}. Bài chưa nạp tiếp theo: #${res.next_unindexed_seq}`
-      );
+      if (res.unindexed || payload.mode === 'unindex') {
+        notice(
+          `${customLabel || 'Đã xóa khỏi embedding'} ${res.removed_now ?? res.indexed_now ?? 0} bài.`
+        );
+      } else {
+        const rangeTxt = res.seq_range?.length ? `#${res.seq_range[0]}–#${res.seq_range[1]}` : '';
+        const dlInfo = source === 'catalog' && res.downloaded_now !== undefined
+          ? ` (tải mới ${res.downloaded_now}, giữ cache ${res.reused_cached || 0}${res.failed_count ? `, lỗi ${res.failed_count}` : ''})`
+          : '';
+        notice(
+          `${customLabel || 'Đã gửi lệnh embedding'} ${res.indexed_now} bài ${rangeTxt}${dlInfo}. Bài chưa nạp tiếp theo: #${res.next_unindexed_seq}`
+        );
+      }
       clearSelection();
       poolState.reload();
       onReloadStats?.();
+      onTriggerPoll?.();
     } catch (err) {
       notice(err.message, 'error');
     } finally {
       setBusyBatch(false);
     }
+  };
+
+  const confirmRemoveFromEmbedding = async () => {
+    if (!removeTargets?.length || busyBatch) return;
+    const ids = removeTargets.map(item => item.id);
+    const label = removeTargets.length === 1
+      ? `Đã xóa "${removeTargets[0].title}" khỏi embedding:`
+      : 'Đã xóa khỏi embedding:';
+    await runBatchIndex({ mode: 'unindex', ids }, label);
+    setRemoveTargets(null);
   };
 
   const handleJumpToSeq = async () => {
@@ -1024,50 +1503,28 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
     setPage(targetPage);
   };
 
-  const handleUploadFiles = async (e) => {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
-    const form = new FormData();
-    files.forEach(f => form.append('songs', f));
-    form.append('add_to_catalog', 'true');
-    setBusyBatch(true);
-    setUploadPct(0);
-    try {
-      const res = await uploadWithProgress('/admin/hum/songs/upload', form, setUploadPct);
-      notice(`Đã tải lên và lập chỉ mục ${res.uploaded?.length || files.length} bài hát mới.`);
-      setSource('demo_library');
-      poolState.reload();
-      onReloadStats?.();
-    } catch (err) {
-      notice(err.message, 'error');
-    } finally {
-      setUploadPct(null);
-      setBusyBatch(false);
-      e.target.value = '';
-    }
-  };
-
   const selectedList = Object.values(selectedMap).sort((a, b) => a.seq - b.seq);
+  const selectedIndexedList = selectedList.filter(s => s.qbh_indexed);
   const selectedCount = selectedList.length;
 
   return (
     <div className="ad-hum-indexing-wrap">
+      {showProgressBanner && (
+        <EmbeddingProgressCard
+          status={indexingStatus}
+          engineOnline={engineOnline}
+          onDismiss={onDismissProgress}
+        />
+      )}
+
       {/* Source & Stats Summary */}
       <Panel
-        title="Nạp chỉ mục Hum Search hàng loạt & Tích chọn"
-        subtitle="Chọn số lượng nạp nhanh (vd: 300 bài) rồi tiếp tục tích chọn lẻ #301, #302 hoặc chọn dải bất kỳ."
+        title="Quản lý Embedding & Thêm bài hát mới"
+        subtitle="Thêm bài audio mới để chuyển sang embedding, chọn số lượng nạp nhanh (1 hoặc nhiều bài), theo dõi tiến trình và gỡ khỏi embedding an toàn."
         actions={
           <div className="ad-actions">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".mp3,.wav,.flac,.ogg,.m4a"
-              hidden
-              onChange={handleUploadFiles}
-            />
-            <Button onClick={() => fileInputRef.current?.click()} disabled={busyBatch}>
-              <Upload size={15} /> {uploadPct !== null ? `Đang tải (${uploadPct}%)` : 'Upload audio mới vào Demo'}
+            <Button variant="primary" onClick={() => setAddModalOpen(true)} disabled={busyBatch}>
+              <Plus size={15} /> Thêm bài mới &amp; Embedding
             </Button>
             <Button onClick={() => poolState.reload()} disabled={busyBatch}>
               <RefreshCw size={15} /> Làm mới
@@ -1331,22 +1788,19 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
                 disabled={busyBatch}
                 onClick={() => runBatchIndex(
                   { mode: 'selected', ids: selectedList.map(s => s.id) },
-                  'Đã nạp bài tích chọn'
+                  'Đã gửi embedding bài tích chọn'
                 )}
               >
-                Nạp {selectedCount} bài đã chọn
+                <Plus size={14} /> Embedding {selectedCount} bài đã chọn
               </Button>
-              {source === 'catalog' && (
-                <Button
-                  disabled={busyBatch}
-                  onClick={() => runBatchIndex(
-                    { mode: 'unindex', ids: selectedList.map(s => s.id) },
-                    'Đã gỡ khỏi chỉ mục'
-                  )}
-                >
-                  Gỡ chỉ mục
-                </Button>
-              )}
+              <Button
+                variant="danger"
+                disabled={busyBatch || !selectedIndexedList.length}
+                title={selectedIndexedList.length ? 'Xóa các bài đã embedding khỏi chỉ mục Humming' : 'Chưa có bài đã embedding nào trong lựa chọn'}
+                onClick={() => setRemoveTargets(selectedIndexedList.length ? selectedIndexedList : selectedList)}
+              >
+                <Trash2 size={14} /> Xóa {selectedIndexedList.length || 0} bài khỏi embedding
+              </Button>
               <Button onClick={clearSelection}>Bỏ chọn</Button>
             </div>
           </div>
@@ -1431,10 +1885,22 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
                           </Button>
                           <Button
                             disabled={busyBatch}
-                            onClick={() => runBatchIndex({ mode: 'selected', ids: [row.id] }, `Đã nạp #${row.seq}`)}
+                            onClick={() => runBatchIndex({ mode: 'selected', ids: [row.id] }, `Đã gửi embedding #${row.seq}`)}
+                            title={row.qbh_indexed ? 'Chạy embedding lại bài hát này' : 'Chuyển bài hát này sang embedding'}
                           >
-                            {row.qbh_indexed ? 'Nạp lại' : `+ Nạp #${row.seq}`}
+                            {row.qbh_indexed ? 'Embed lại' : '+ Embedding'}
                           </Button>
+                          {row.qbh_indexed && (
+                            <Button
+                              disabled={busyBatch}
+                              className="ad-hum-remove-btn"
+                              onClick={() => setRemoveTargets([{ id: row.id, seq: row.seq, title: row.title }])}
+                              title={`Xóa "${row.title}" khỏi embedding`}
+                              aria-label={`Xóa ${row.title} khỏi embedding`}
+                            >
+                              <Trash2 size={13} /> Xóa
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1446,6 +1912,60 @@ function HumBatchIndexing({ statsData, preferredSource, onReloadStats }) {
           <Pager pagination={d?.pagination} onPage={setPage} />
         </ResourceTableWrapper>
       </Panel>
+
+      {/* Modal thêm bài mới & embedding */}
+      <AddSongsEmbedModal
+        open={addModalOpen}
+        defaultCorpus={source}
+        onClose={() => setAddModalOpen(false)}
+        onUploaded={(targetCorpus) => {
+          setSource(targetCorpus);
+          setPage(1);
+          poolState.reload();
+          onReloadStats?.();
+          onTriggerPoll?.();
+        }}
+      />
+
+      {/* Popup xác nhận xóa bài hát khỏi embedding */}
+      <Confirm
+        open={Boolean(removeTargets?.length)}
+        title={
+          removeTargets?.length === 1
+            ? 'Xóa bài hát khỏi embedding?'
+            : `Xóa ${removeTargets?.length || 0} bài hát khỏi embedding?`
+        }
+        onClose={() => { if (!busyBatch) setRemoveTargets(null); }}
+        onConfirm={confirmRemoveFromEmbedding}
+        busy={busyBatch}
+        danger
+        label="Xóa khỏi embedding"
+      >
+        <div style={{ display: 'grid', gap: 10 }}>
+          {removeTargets?.length === 1 ? (
+            <p style={{ margin: 0 }}>
+              Bạn có muốn xóa bài hát <strong>#{String(removeTargets[0].seq).padStart(3, '0')} · {removeTargets[0].title}</strong> khỏi dữ liệu embedding của Hum Search không?
+            </p>
+          ) : (
+            <>
+              <p style={{ margin: 0 }}>
+                Bạn có muốn xóa <strong>{removeTargets?.length || 0} bài hát</strong> sau khỏi dữ liệu embedding của Hum Search không?
+              </p>
+              <div className="ad-hum-remove-preview">
+                {(removeTargets || []).slice(0, 10).map(item => (
+                  <span key={item.id} className="ad-mono-pill">#{item.seq} · {item.title}</span>
+                ))}
+                {(removeTargets?.length || 0) > 10 && (
+                  <span className="ad-mono-pill">+{removeTargets.length - 10} bài khác</span>
+                )}
+              </div>
+            </>
+          )}
+          <small style={{ opacity: 0.78 }}>
+            Bài hát vẫn được giữ lại ở trạng thái <strong>“Chưa nạp”</strong> (không xóa khỏi kho nhạc), nên bạn có thể nhấn <strong>+ Embedding</strong> lại bất kỳ lúc nào.
+          </small>
+        </div>
+      </Confirm>
     </div>
   );
 }
@@ -1944,32 +2464,89 @@ function HumModelsManager({ modelsData, onReload }) {
 export function HumWorkbenchPage() {
   const [tab, setTab] = useState('lab'); // 'lab' | 'indexing' | 'models' | 'monitoring'
   const [indexingSourceHint, setIndexingSourceHint] = useState(null);
+  const [liveIndexing, setLiveIndexing] = useState(null);
+  const [dismissedPhaseKey, setDismissedPhaseKey] = useState('');
+  const [pollTick, setPollTick] = useState(0);
+  const [poolRefreshKey, setPoolRefreshKey] = useState(0);
+  const prevActiveRef = useRef(false);
+  const pollingRef = useRef(false);
+  const pollTimerRef = useRef(null);
   const statsState = useResource('/admin/hum/status');
   const modelsState = useResource('/admin/hum/models');
+  const reloadStats = statsState.reload;
+  const reloadModels = modelsState.reload;
   const notice = useNotice();
 
   const d = statsState.data;
   const m = modelsState.data;
 
   const reloadAll = useCallback(() => {
-    statsState.reload();
-    modelsState.reload();
-  }, [statsState, modelsState]);
+    reloadStats();
+    reloadModels();
+  }, [reloadStats, reloadModels]);
+
+  const effectiveIndexing = liveIndexing?.indexing || m?.engine_indexing || null;
+  const effectiveOnline = liveIndexing ? Boolean(liveIndexing.engine_online) : Boolean(m?.engine_online);
+  const isEmbeddingActive = Boolean(effectiveIndexing?.active);
+
+  const pollIndexingStatus = useCallback(async () => {
+    if (pollingRef.current) return false;
+    pollingRef.current = true;
+    try {
+      const res = await api('/admin/hum/indexing-status');
+      setLiveIndexing(res);
+      const nowActive = Boolean(res?.indexing?.active);
+      if (prevActiveRef.current && !nowActive) {
+        reloadStats();
+        reloadModels();
+        setPoolRefreshKey(k => k + 1);
+      }
+      prevActiveRef.current = nowActive;
+      return nowActive;
+    } catch {
+      return false;
+    } finally {
+      pollingRef.current = false;
+    }
+  }, [reloadStats, reloadModels]);
 
   useEffect(() => {
-    if (!m?.engine_indexing?.active) return undefined;
+    void pollIndexingStatus();
+  }, [pollTick, pollIndexingStatus]);
+
+  useEffect(() => {
+    if (!isEmbeddingActive && !m?.engine_indexing?.active) return undefined;
     const id = setInterval(() => {
-      statsState.reload();
-      modelsState.reload();
-    }, 4500);
+      void pollIndexingStatus();
+    }, 2000);
     return () => clearInterval(id);
-  }, [m?.engine_indexing?.active, statsState, modelsState]);
+  }, [isEmbeddingActive, m?.engine_indexing?.active, pollIndexingStatus]);
+
+  useEffect(() => () => {
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+  }, []);
+
+  const triggerPoll = useCallback(() => {
+    setDismissedPhaseKey('');
+    setPollTick(t => t + 1);
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = setTimeout(() => { void pollIndexingStatus(); }, 600);
+  }, [pollIndexingStatus]);
+
+  const phaseKey = effectiveIndexing
+    ? `${effectiveIndexing.phase}:${effectiveIndexing.done}:${effectiveIndexing.total}:${effectiveIndexing.elapsed_seconds}`
+    : '';
+  const showProgressBanner = Boolean(
+    effectiveIndexing &&
+    (effectiveIndexing.active || (['done', 'error'].includes(effectiveIndexing.phase) && phaseKey !== dismissedPhaseKey))
+  );
 
   const triggerReindex = async () => {
     try {
       await api('/admin/hum/corpus', { method: 'POST', body: { corpus_source: d?.active_corpus || 'demo_library' } });
       notice('Đã gửi lệnh đồng bộ lại chỉ mục vector với Python QBH Engine.');
       reloadAll();
+      triggerPoll();
     } catch {
       notice('Đã ghi nhận làm mới trạng thái chỉ mục trên hệ thống.');
       reloadAll();
@@ -2021,7 +2598,8 @@ export function HumWorkbenchPage() {
           <Mic size={15} /> Test Humming (Demo)
         </button>
         <button type="button" role="tab" aria-selected={tab === 'indexing'} className={tab === 'indexing' ? 'is-active' : ''} onClick={() => setTab('indexing')}>
-          <Layers size={15} /> Nạp &amp; Tích chọn bài hát
+          <Layers size={15} /> Quản lý Embedding
+          {isEmbeddingActive && <span className="ad-hum-tab-live">{effectiveIndexing.percent ?? 0}%</span>}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'models'} className={tab === 'models' ? 'is-active' : ''} onClick={() => setTab('models')}>
           <Cpu size={15} /> Model AI hệ thống ({m?.models?.length || 0})
@@ -2030,6 +2608,13 @@ export function HumWorkbenchPage() {
           <CheckCircle2 size={15} /> Giám sát &amp; Lỗi
         </button>
       </div>
+
+      {tab !== 'indexing' && isEmbeddingActive && (
+        <EmbeddingProgressCard
+          status={effectiveIndexing}
+          engineOnline={effectiveOnline}
+        />
+      )}
 
       {tab === 'lab' && (
         <HumDemoLab
@@ -2043,6 +2628,12 @@ export function HumWorkbenchPage() {
         <HumBatchIndexing
           statsData={d}
           preferredSource={indexingSourceHint}
+          indexingStatus={effectiveIndexing}
+          engineOnline={effectiveOnline}
+          showProgressBanner={showProgressBanner}
+          refreshKey={poolRefreshKey}
+          onDismissProgress={() => setDismissedPhaseKey(phaseKey)}
+          onTriggerPoll={triggerPoll}
           onReloadStats={reloadAll}
         />
       )}

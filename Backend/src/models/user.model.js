@@ -33,7 +33,7 @@ const userSchema = new mongoose.Schema(
       default: '',
     },
     role: { type: String, enum: ['user', 'creator', 'admin'], default: 'user' },
-    admin_tier: { type: String, enum: ['super_admin', 'moderator', 'reviewer'], default: 'super_admin' },
+    admin_tier: { type: String, enum: ['super_admin', 'moderator', 'reviewer'], default: undefined },
     status: { type: String, enum: ['active', 'banned', 'suspended'], default: 'active' },
     plan: { type: String, enum: ['free', 'individual', 'family', 'student'], default: 'free' },
     onboarding_completed: { type: Boolean, default: false },

@@ -95,7 +95,7 @@ export function HumModal() {
       form.append('duration_ms', String(Math.max(1000, Math.round(elapsedSeconds * 1000))));
       const data = await apiRequest('/hum/search', { method: 'POST', body: form });
       setResult(data);
-      setViewState(data?.best_match ? 'result' : 'no-match');
+      setViewState(data?.status === 'matched' && data?.best_match ? 'result' : 'no-match');
     } catch (err) {
       setResult(null);
       setHumError(err?.isApiResponse ? err.message : 'Không thể kết nối dịch vụ nhận diện giai điệu. Vui lòng thử lại.');

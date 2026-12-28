@@ -1,9 +1,10 @@
 import jwt from 'jsonwebtoken';
-import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { ENV } from '../../config/env.js';
 import * as auth from '../auth/auth.service.js';
 import { User, UserSession } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
+import { ADMIN_LOCK_MINUTES, hashAdminSecret, isValidAdminTier, verifyOtpCode } from '../../utils/adminAuth.js';
 
 const cookieName = 'sonara_admin_refresh';
 const cookieOptions = {
@@ -12,17 +13,6 @@ const cookieOptions = {
   secure: ENV.NODE_ENV === 'production',
   path: '/api/v1/admin/session',
 };
-const LOCK_MINUTES = 15;
-
-const hashSecret = (value) => createHash('sha256').update(String(value)).digest('hex');
-
-function verifyOtpCode(submittedCode, storedSecret) {
-  if (!/^\d{6}$/.test(submittedCode) || !storedSecret) return false;
-  const candidate = storedSecret.length === 64 ? hashSecret(submittedCode) : submittedCode;
-  const a = Buffer.from(candidate, 'utf8');
-  const b = Buffer.from(storedSecret, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 export function adminClient(req, _res, next) {
   if (req.get('X-Sonara-Admin') !== 'website') {
@@ -74,11 +64,11 @@ function send(res, result) {
 }
 
 async function ensureAdmin(result, res) {
-  if (result.user.role !== 'admin' || result.user.status !== 'active') {
+  if (result.user.role !== 'admin' || result.user.status !== 'active' || !isValidAdminTier(result.user.admin_tier)) {
     const decoded = jwt.decode(result.token);
     if (decoded?.sid) await auth.logout(result.user.id, decoded.sid);
     res.clearCookie(cookieName, cookieOptions);
-    throw new ApiError(403, 'Tài khoản không có quyền quản trị.');
+    throw new ApiError(403, 'Tài khoản không có quyền quản trị hợp lệ.');
   }
   return result;
 }
@@ -104,6 +94,9 @@ export async function loginAdmin(req, res) {
     if (user.role !== 'admin') {
       throw new ApiError(403, 'Tài khoản không có quyền quản trị.');
     }
+    if (!isValidAdminTier(user.admin_tier)) {
+      throw new ApiError(403, 'Tài khoản quản trị chưa được gán cấp quyền hợp lệ.');
+    }
 
     // 2. Verify 2FA before any UserSession or JWT is created
     if (existing?.two_factor_enabled) {
@@ -119,12 +112,12 @@ export async function loginAdmin(req, res) {
     }
 
     // 3. Issue session & refresh cookie only after credentials + 2FA succeed
-    const result = await auth.createSessionForUser(user, req.body);
+    const result = await auth.createSessionForUser(user, req.body, 'admin');
     return send(res, result);
   } catch (err) {
     if (existing && err.statusCode === 401) {
       const attempts = (existing.failed_admin_attempts || 0) + 1;
-      const lock = attempts >= 5 ? new Date(Date.now() + LOCK_MINUTES * 60000) : null;
+      const lock = attempts >= 5 ? new Date(Date.now() + ADMIN_LOCK_MINUTES * 60000) : null;
       await User.updateOne(
         { _id: existing._id },
         { $set: { failed_admin_attempts: attempts, admin_locked_until: lock } },
@@ -151,7 +144,7 @@ export async function toggleTwoFactor(userId, body = {}) {
     code = String(randomInt(100000, 1000000));
   }
 
-  await User.updateOne({ _id: userId }, { $set: { two_factor_enabled: true, two_factor_secret: hashSecret(code) } });
+  await User.updateOne({ _id: userId }, { $set: { two_factor_enabled: true, two_factor_secret: hashAdminSecret(code) } });
   return { two_factor_enabled: true, otp_secret: code };
 }
 
@@ -170,7 +163,7 @@ export async function logoutAdmin(req, res) {
   const value = refreshCookie(req);
   if (value) {
     await UserSession.updateOne(
-      { refresh_token_hash: hashSecret(value), revoked_at: null },
+      { refresh_token_hash: hashAdminSecret(value), revoked_at: null },
       { $set: { revoked_at: new Date() } },
     );
   }

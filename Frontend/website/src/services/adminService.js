@@ -1,6 +1,6 @@
 let access=null,sessionUser=null,refreshFlight=null;
 const listeners=new Set();
-const authChannel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('sonara-admin-session'):null;
+const authChannel=typeof window!=='undefined'&&typeof BroadcastChannel!=='undefined'?new BroadcastChannel('sonara-admin-session'):null;
 const notify=(token,user)=>{access=token;sessionUser=user;for(const listener of listeners)listener(user);};
 const publish=(token,user)=>{notify(token,user);authChannel?.postMessage({token,user});};
 if(authChannel){authChannel.onmessage=ev=>{if(ev.data&&('token' in ev.data))notify(ev.data.token||null,ev.data.user||null);};}

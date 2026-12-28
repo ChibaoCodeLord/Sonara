@@ -14,7 +14,8 @@ import {
   CreatorPayout,
 } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
-import { objectId, text, pagination, choice, escapeRegex } from '../../utils/validation.js';
+import { objectId, text, pagination, choice, escapeRegex, idList } from '../../utils/validation.js';
+import { transaction } from '../../utils/transaction.js';
 import { createUploadedTrack } from '../admin/adminUpload.service.js';
 import { enrichTracks } from '../media/track.service.js';
 
@@ -309,45 +310,88 @@ export async function creatorAlbums(user, query = {}) {
 
 export async function saveCreatorAlbum(user, id, body = {}) {
   const artist = await resolveArtistScope(user, body.artist_id);
-  const payload = {
-    title: text(body.title, 'Tên album', { max: 200 }),
-    album_type: choice(body.album_type || 'album', 'album_type', ['single', 'ep', 'album']),
-    cover_url: typeof body.cover_url === 'string' ? body.cover_url : '',
-    release_date: body.release_date ? new Date(body.release_date) : new Date(),
-    label: text(body.label || '', 'Hãng phát hành', { min: 0, max: 120 }),
-    creator_id: user._id,
-    artist_profile_id: artist?._id || null,
-  };
-  const trackIds = Array.isArray(body.track_ids) ? body.track_ids.filter((v) => /^[a-f\d]{24}$/i.test(String(v))) : [];
-  payload.total_tracks = trackIds.length;
+  const title = text(body.title, 'Tên album', { max: 200 });
+  const album_type = choice(body.album_type || 'album', 'album_type', ['single', 'ep', 'album']);
+  const cover_url = typeof body.cover_url === 'string' ? body.cover_url : '';
+  const release_date = body.release_date ? new Date(body.release_date) : new Date();
+  const label = text(body.label || '', 'Hãng phát hành', { min: 0, max: 120 });
+  const hasTrackIds = body.track_ids !== undefined;
+  const trackIds = hasTrackIds ? idList(body.track_ids, 'track_ids', 200) : null;
 
-  let album;
-  if (id) {
-    album = await Album.findById(objectId(id, 'Album ID'));
-    if (!album) throw new ApiError(404, 'Không tìm thấy album.');
-    if (user.role !== 'admin' && String(album.creator_id) !== String(user._id))
-      throw new ApiError(403, 'Không có quyền sửa album này.');
-    album.set(payload);
-    await album.save();
-  } else {
-    album = await Album.create({ ...payload, source_key: `creator:album:${user._id}:${Date.now()}` });
-  }
-  if (artist) {
-    await AlbumArtist.updateOne(
-      { album_id: album._id, artist_id: artist._id },
-      { $setOnInsert: { role: 'main_artist' } },
-      { upsert: true },
-    );
-  }
-  if (body.track_ids !== undefined) {
-    await AlbumTrack.deleteMany({ album_id: album._id });
-    if (trackIds.length) {
-      await AlbumTrack.insertMany(
-        trackIds.map((tid, idx) => ({ album_id: album._id, track_id: tid, disc_number: 1, track_number: idx + 1 })),
+  return transaction(async (session) => {
+    let album;
+    if (id) {
+      album = await Album.findById(objectId(id, 'Album ID')).session(session);
+      if (!album) throw new ApiError(404, 'Không tìm thấy album.');
+      if (user.role !== 'admin' && String(album.creator_id) !== String(user._id)) {
+        throw new ApiError(403, 'Không có quyền sửa album này.');
+      }
+      album.set({
+        title,
+        album_type,
+        cover_url,
+        release_date,
+        label,
+        ...(artist?._id ? { artist_profile_id: artist._id } : {}),
+      });
+    } else {
+      album = new Album({
+        title,
+        album_type,
+        cover_url,
+        release_date,
+        label,
+        creator_id: user._id,
+        artist_profile_id: artist?._id || null,
+        total_tracks: 0,
+        source_key: `creator:album:${user._id}:${Date.now()}`,
+      });
+    }
+
+    if (hasTrackIds) {
+      if (trackIds.length > 0) {
+        const trackFilter = { _id: { $in: trackIds }, deleted_at: null };
+        if (user.role !== 'admin') {
+          const managedArtists = await listManagedArtists(user);
+          const artistIds = managedArtists.map((a) => a._id);
+          if (artist?._id && !artistIds.some((aid) => String(aid) === String(artist._id))) {
+            artistIds.push(artist._id);
+          }
+          trackFilter.$or = [
+            { creator_id: user._id },
+            ...(artistIds.length ? [{ artist_profile_id: { $in: artistIds } }] : []),
+          ];
+        }
+        const validCount = await Track.countDocuments(trackFilter).session(session);
+        if (validCount !== trackIds.length) {
+          throw new ApiError(403, 'Một hoặc nhiều bài hát không tồn tại hoặc không thuộc quyền quản lý của bạn.');
+        }
+      }
+      album.total_tracks = trackIds.length;
+    }
+
+    await album.save({ session });
+
+    if (artist) {
+      await AlbumArtist.updateOne(
+        { album_id: album._id, artist_id: artist._id },
+        { $setOnInsert: { role: 'main_artist' } },
+        { upsert: true, session },
       );
     }
-  }
-  return { ...album.toObject(), id: String(album._id) };
+
+    if (hasTrackIds) {
+      await AlbumTrack.deleteMany({ album_id: album._id }, { session });
+      if (trackIds.length > 0) {
+        await AlbumTrack.insertMany(
+          trackIds.map((tid, idx) => ({ album_id: album._id, track_id: tid, disc_number: 1, track_number: idx + 1 })),
+          { session },
+        );
+      }
+    }
+
+    return { ...album.toObject(), id: String(album._id) };
+  });
 }
 
 export async function creatorAnalytics(user, query = {}) {

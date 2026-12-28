@@ -103,7 +103,7 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
   }, [result?.log_id]);
 
   useEffect(() => {
-    if (best) {
+    if (result?.status === 'matched' && best) {
       addHumEntry?.({
         id: result.log_id || `hum_${Date.now()}`,
         trackId: best.id,
@@ -115,7 +115,7 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
         at: Date.now(),
       });
     }
-  }, [best, result?.log_id, addHumEntry]);
+  }, [best, result?.status, result?.log_id, addHumEntry]);
 
   if (!best) {
     return (

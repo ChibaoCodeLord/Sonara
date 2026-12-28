@@ -592,10 +592,42 @@ class ScalableTwoStageIndex:
             return arr
         return mm
 
-    def preload_ram_cache(self) -> int:
+    def inherit_caches(
+        self,
+        previous: Optional['ScalableTwoStageIndex'],
+        exclude_sids: Optional[Iterable[str]] = None,
+    ) -> Tuple[int, int]:
+        """Reuse in-memory RAM and CUDA tensor caches from a previous index instance."""
+        if previous is None:
+            return 0, 0
+        excluded = set(exclude_sids or ())
+        self._max_ram_cache_bytes = previous._max_ram_cache_bytes
+        self._max_cuda_cache_bytes = previous._max_cuda_cache_bytes
+
+        reused_ram = 0
+        self._local_ram_cache = {}
+        self._local_ram_bytes = 0
+        for sid, arr in previous._local_ram_cache.items():
+            if sid in self._song_meta and sid not in excluded:
+                self._local_ram_cache[sid] = arr
+                self._local_ram_bytes += int(arr.nbytes)
+                reused_ram += 1
+
+        reused_cuda = 0
+        self._cuda_cache = OrderedDict()
+        self._cuda_cache_bytes = 0
+        for sid, (ref_g, ref_l, nbytes) in previous._cuda_cache.items():
+            if sid in self._song_meta and sid not in excluded:
+                self._cuda_cache[sid] = (ref_g, ref_l, int(nbytes))
+                self._cuda_cache_bytes += int(nbytes)
+                reused_cuda += 1
+        return reused_ram, reused_cuda
+
+    def preload_ram_cache(self, only_sids: Optional[Iterable[str]] = None) -> int:
         """Warm RAM cache with local float16 memmaps up to the configured byte budget."""
+        targets = self._song_meta if only_sids is None else [s for s in only_sids if s in self._song_meta]
         loaded = 0
-        for sid in self._song_meta:
+        for sid in targets:
             if sid in self._local_ram_cache:
                 continue
             before = self._local_ram_bytes
@@ -704,13 +736,20 @@ class ScalableTwoStageIndex:
             out[sid] = (ref_g, ref_l)
         return out
 
-    def preload_cuda_cache(self, device: 'torch.device', songs_by_id: Dict[str, dict], emb_key: str = 'embeddings') -> int:
+    def preload_cuda_cache(
+        self,
+        device: 'torch.device',
+        songs_by_id: Dict[str, dict],
+        emb_key: str = 'embeddings',
+        only_sids: Optional[Iterable[str]] = None,
+    ) -> int:
         """Preload gallery float16 tensors into GPU VRAM up to budget."""
         if torch is None or device.type != 'cuda':
             return 0
+        targets = self._song_meta if only_sids is None else [s for s in only_sids if s in self._song_meta]
         loaded = 0
         stop_threshold = int(self._max_cuda_cache_bytes * 0.96)
-        for sid in self._song_meta:
+        for sid in targets:
             if self._cuda_cache_bytes >= stop_threshold:
                 break
             if sid in self._cuda_cache:

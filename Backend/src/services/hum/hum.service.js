@@ -1,9 +1,12 @@
 import { Track, HumLog, FeatureFlag } from '../../models/index.js';
+import { ENV } from '../../config/env.js';
 import { ApiError } from '../../utils/apiError.js';
 import { objectId, choice } from '../../utils/validation.js';
 import { publicTracks } from '../catalog/catalogPolicy.service.js';
 import { enrichTracks } from '../media/track.service.js';
 import { getSystemHumContext, qbhFetch, signHumAudioUrl } from './index.js';
+
+const OBJECT_ID_RE = /^[a-f\d]{24}$/i;
 
 function normalizeSongKey(value) {
   return String(value || '')
@@ -17,10 +20,20 @@ function normalizeSongKey(value) {
 
 function splitArtistTitle(rawTitle) {
   const clean = String(rawTitle || '').trim();
-  const sep = clean.includes(' — ') ? ' — ' : clean.includes(' - ') ? ' - ' : null;
-  if (!sep) return { artist: 'Thư viện QBH', title: clean || 'Không rõ tên' };
-  const [left, ...rest] = clean.split(sep);
-  return { artist: left.trim() || 'Thư viện QBH', title: rest.join(sep).trim() || clean };
+  if (clean.includes(' — ')) {
+    const [left, ...rest] = clean.split(' — ');
+    return { title: left.trim() || clean, artist: rest.join(' — ').trim() || '' };
+  }
+  if (clean.includes(' - ')) {
+    const [left, ...rest] = clean.split(' - ');
+    return { artist: left.trim() || '', title: rest.join(' - ').trim() || clean };
+  }
+  return { artist: '', title: clean || 'Không rõ tên' };
+}
+
+function primaryArtistKey(track) {
+  const fromMeta = track?.catalog_metadata?.artists?.[0]?.name;
+  return normalizeSongKey(fromMeta || track?.artist || '');
 }
 
 async function callPythonQbh(fileBuffer, searchMode, cascadeK, queryOptions = {}) {
@@ -107,6 +120,8 @@ export async function searchHum(user, file, body = {}) {
     throw new ApiError(502, 'Dịch vụ nhận diện trả về kết quả không hợp lệ.');
   }
 
+  const corpusSource = pyResult?.corpus_source === 'demo_library' ? 'demo_library' : 'catalog';
+  const isDemoCorpus = corpusSource === 'demo_library';
   let candidates = [];
   const modelVersion = config.active_model_code || pyResult.model_label || 'qbh_final_v8_finetune_best.pth';
   const rawPyCandidates = ranking.slice(0, 20);
@@ -115,78 +130,104 @@ export async function searchHum(user, file, body = {}) {
       (r) =>
         !r ||
         !(r.catalog_track_id || r.song_id || r.title) ||
-        !Number.isFinite(r.confidence_score ?? r.rank_score ?? r.local_score),
+        !Number.isFinite(r.rank_score ?? r.local_score ?? r.confidence_score),
     )
   ) {
     throw new ApiError(502, 'Dịch vụ nhận diện trả về ứng viên không hợp lệ.');
   }
 
   if (rawPyCandidates.length) {
-    let pool = null;
-    const directIds = [...new Set(rawPyCandidates.map((r) => r.catalog_track_id).filter(Boolean))];
-    const directTracks = directIds.length ? await Track.find({ _id: { $in: directIds }, deleted_at: null }).lean() : [];
+    const publicFilter = await publicTracks();
+    const eligibleFilter = { ...publicFilter, hum_index_opt_in: { $ne: false } };
+
+    const directIds = [
+      ...new Set(
+        rawPyCandidates
+          .map((r) => (r.catalog_track_id ? String(r.catalog_track_id).trim() : ''))
+          .filter((id) => OBJECT_ID_RE.test(id)),
+      ),
+    ];
+    const directTracks = directIds.length
+      ? await Track.find({ ...eligibleFilter, _id: { $in: directIds } }).lean()
+      : [];
     const byId = new Map(directTracks.map((t) => [String(t._id), t]));
-    const needsTitleFallback = rawPyCandidates.some(
-      (r) => !r.catalog_track_id || !byId.has(String(r.catalog_track_id)),
-    );
-    const byExactTitle = new Map();
-    const byNormTitle = new Map();
-    if (needsTitleFallback) {
-      const publicFilter = await publicTracks();
-      const indexedFilter = { ...publicFilter, qbh_indexed: true };
-      pool = await Track.find(indexedFilter).sort({ popularity: -1, _id: 1 }).lean();
-      if (!pool.length) {
-        pool = await Track.find({ ...publicFilter, hum_index_opt_in: { $ne: false } })
-          .sort({ popularity: -1, _id: 1 })
-          .lean();
+
+    const missingIdCandidates = rawPyCandidates.filter((r) => !r.catalog_track_id);
+    const bySourceFile = new Map();
+    const byUniqueTitleArtist = new Map();
+    if (missingIdCandidates.length && !isDemoCorpus) {
+      const filenames = [...new Set(missingIdCandidates.map((r) => String(r.filename || '').trim()).filter(Boolean))];
+      if (filenames.length) {
+        const fileTracks = await Track.find({ ...eligibleFilter, qbh_source_file: { $in: filenames } }).lean();
+        for (const t of fileTracks) {
+          const key = String(t.qbh_source_file || '').trim();
+          if (!key) continue;
+          if (bySourceFile.has(key)) bySourceFile.set(key, null);
+          else bySourceFile.set(key, t);
+        }
       }
-      for (const t of pool) {
-        const lower = String(t.title || '').toLowerCase();
-        if (!byExactTitle.has(lower)) byExactTitle.set(lower, t);
-        const norm = normalizeSongKey(t.title);
-        if (norm && !byNormTitle.has(norm)) byNormTitle.set(norm, t);
+      const needExactMeta = missingIdCandidates.some((r) => !bySourceFile.get(String(r.filename || '').trim()));
+      if (needExactMeta) {
+        const pool = await Track.find({ ...eligibleFilter, qbh_indexed: true }).lean();
+        for (const t of pool) {
+          const titleKey = normalizeSongKey(t.title);
+          const artistKey = primaryArtistKey(t);
+          if (!titleKey || !artistKey) continue;
+          const pairKey = `${titleKey}::${artistKey}`;
+          if (byUniqueTitleArtist.has(pairKey)) byUniqueTitleArtist.set(pairKey, null);
+          else byUniqueTitleArtist.set(pairKey, t);
+        }
       }
     }
-    candidates = rawPyCandidates.map((r, idx) => {
+
+    for (let idx = 0; idx < rawPyCandidates.length; idx++) {
+      const r = rawPyCandidates[idx];
+      const hasCatalogId = Boolean(r.catalog_track_id);
       const rawTitle = String(r.title || '');
-      const cleanTitle = rawTitle.toLowerCase();
       const parsed = splitArtistTitle(rawTitle);
-      const normFull = normalizeSongKey(rawTitle);
-      const normSong = normalizeSongKey(parsed.title);
-      const matched =
-        (r.catalog_track_id && byId.get(String(r.catalog_track_id))) ||
-        byExactTitle.get(cleanTitle) ||
-        byExactTitle.get(parsed.title.toLowerCase()) ||
-        byNormTitle.get(normFull) ||
-        byNormTitle.get(normSong) ||
-        (pool
-          ? pool.find((p) => {
-              const pn = normalizeSongKey(p.title);
-              return pn.length >= 4 && (normFull.includes(pn) || pn.includes(normSong));
-            })
-          : null) ||
-        null;
-      const score = Number(r.confidence_score ?? r.rank_score ?? r.local_score);
+      const rawScore = Number(r.rank_score ?? r.local_score ?? r.confidence_score);
+      const clampedRawScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(1, rawScore)) : 0;
       const startSec = Number.isFinite(Number(r.match_start)) ? Math.max(0, Number(r.match_start)) : 0;
-      const confidence = Math.max(15, Math.min(99, Math.round(score * 100)));
+      const confidence = Math.max(0, Math.min(99, Math.round(clampedRawScore * 100)));
       const match_offset_ms = Math.round(startSec * 1000);
-      if (matched) {
-        return { track: matched, confidence, match_offset_ms };
+
+      if (hasCatalogId) {
+        const catalogId = String(r.catalog_track_id).trim();
+        const matched = OBJECT_ID_RE.test(catalogId) ? byId.get(catalogId) : null;
+        // Drop catalog candidates that are hidden, banned, deleted, or opted out of hum search
+        if (!matched) continue;
+        candidates.push({ track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
+        continue;
       }
-      return {
+
+      if (!isDemoCorpus) {
+        const fname = String(r.filename || '').trim();
+        const fromFile = fname ? bySourceFile.get(fname) : null;
+        const pairKey =
+          parsed.title && parsed.artist ? `${normalizeSongKey(parsed.title)}::${normalizeSongKey(parsed.artist)}` : '';
+        const fromUniqueMeta = pairKey ? byUniqueTitleArtist.get(pairKey) : null;
+        const matched = fromFile || fromUniqueMeta || null;
+        if (!matched) continue;
+        candidates.push({ track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
+        continue;
+      }
+
+      // Demo corpus only: explicitly marked as demo data
+      candidates.push({
         directItem: {
           id: String(r.song_id || `demo_${idx}`),
           title: parsed.title,
-          artist: parsed.artist,
+          artist: parsed.artist || 'Thư viện Demo QBH',
           coverUrl: '/images/catalog-placeholder.svg',
           audioUrl: r.filename ? `/api/v1/hum/demo-audio/${encodeURIComponent(r.filename)}` : null,
           duration: Math.round((Number(r.duration) || 0) * 1000),
           isDemoTrack: true,
         },
         confidence,
+        raw_score: clampedRawScore,
         match_offset_ms,
-      };
-    });
+      });
+    }
   }
 
   const dbTracks = candidates.map((c) => c.track).filter(Boolean);
@@ -197,23 +238,34 @@ export async function searchHum(user, file, body = {}) {
     return {
       ...base,
       confidence: c.confidence,
+      raw_score: Number(c.raw_score.toFixed(4)),
       match_offset_ms: c.match_offset_ms,
     };
   });
 
-  const best = formatted[0] || null;
+  const topCandidate = formatted[0] || null;
+  const minScore = ENV.HUM_MATCH_MIN_SCORE;
+  const isRecognized = Boolean(topCandidate && topCandidate.raw_score >= minScore);
+  const best = isRecognized ? topCandidate : null;
   const latency_ms = Date.now() - startedAt;
-  const isObjectId = (id) => typeof id === 'string' && /^[0-9a-f]{24}$/i.test(id);
+  const isObjectId = (id) => typeof id === 'string' && OBJECT_ID_RE.test(id);
 
   const log = await HumLog.create({
     user_id: user?._id || null,
     mode,
     duration_ms: durationMs,
     matched_track_id: best && isObjectId(best.id) ? best.id : null,
-    confidence: best ? best.confidence : 0,
+    confidence: topCandidate ? topCandidate.confidence : 0,
     match_offset_ms: best ? best.match_offset_ms : 0,
-    candidates: formatted.map((c) => ({ id: c.id, title: c.title, artist: c.artist, confidence: c.confidence })),
-    status: best ? 'matched' : 'no_match',
+    candidates: formatted.map((c) => ({
+      id: c.id,
+      title: c.title,
+      artist: c.artist,
+      confidence: c.confidence,
+      raw_score: c.raw_score,
+      is_demo_track: Boolean(c.isDemoTrack),
+    })),
+    status: isRecognized ? 'matched' : 'no_match',
     model_version: modelVersion,
     search_mode: systemSearchMode,
     latency_ms,
@@ -232,6 +284,8 @@ export async function searchHum(user, file, body = {}) {
     status: log.status,
     engine_used: true,
     fallback_reason: null,
+    match_threshold: minScore,
+    corpus_source: corpusSource,
     model_version: modelVersion,
     model_name: activeModel?.name || modelVersion,
     search_mode: systemSearchMode,
@@ -240,7 +294,7 @@ export async function searchHum(user, file, body = {}) {
     processed_audio_url: processedAudioUrl,
     query_processing: pyResult?.query_processing || null,
     best_match: best,
-    alternatives: formatted.slice(1, 20),
+    alternatives: isRecognized ? formatted.slice(1, 20) : formatted.slice(0, 20),
     top20_results: formatted,
   };
 }
@@ -260,12 +314,14 @@ export async function submitHumFeedback(user, logId, body = {}) {
 
 export async function humHistory(user) {
   const logs = await HumLog.find({ user_id: user._id })
-    .populate('matched_track_id', 'title cover_url duration_ms catalog_metadata')
+    .populate('matched_track_id', 'title cover_url duration_ms catalog_metadata status deleted_at hum_index_opt_in')
     .sort({ created_at: -1 })
     .limit(50)
     .lean();
   return logs.map((l) => {
     const topCandidate = l.candidates?.[0];
+    const mt = l.matched_track_id;
+    const trackVisible = Boolean(mt && mt.status === 'active' && !mt.deleted_at && mt.hum_index_opt_in !== false);
     return {
       id: String(l._id),
       mode: l.mode,
@@ -276,19 +332,20 @@ export async function humHistory(user) {
       feedback: l.feedback,
       created_at: l.created_at,
       audio_saved: l.audio_saved,
-      track: l.matched_track_id
+      track: trackVisible
         ? {
-            id: String(l.matched_track_id._id),
-            title: l.matched_track_id.title,
-            cover_url: l.matched_track_id.cover_url,
-            artist: l.matched_track_id.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
+            id: String(mt._id),
+            title: mt.title,
+            cover_url: mt.cover_url,
+            artist: mt.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
           }
-        : l.status === 'matched' && topCandidate?.title
+        : l.status === 'matched' && topCandidate?.is_demo_track === true && topCandidate?.title
           ? {
               id: String(topCandidate.id || ''),
               title: topCandidate.title,
               cover_url: '/images/catalog-placeholder.svg',
-              artist: topCandidate.artist || 'Thư viện QBH',
+              artist: topCandidate.artist || 'Thư viện Demo QBH',
+              is_demo_track: true,
             }
           : null,
       alternatives: l.candidates || [],

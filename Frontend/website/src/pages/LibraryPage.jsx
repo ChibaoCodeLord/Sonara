@@ -33,7 +33,8 @@ export function LibraryPage() {
   const [sort, setSort] = useState('recent');
   const [view, setView] = useState('grid');
   const [folderId, setFolderId] = useState('');
-  const [serverHumLogs, setServerHumLogs] = useState([]);
+  const [serverHumLogs, setServerHumLogs] = useState(null);
+  const isApiSession = Boolean(app.session && !app.session.demo);
 
   useEffect(() => {
     const t = params.get('tab');
@@ -41,10 +42,18 @@ export function LibraryPage() {
   }, [params]);
 
   useEffect(() => {
-    if (filter === 'hum' && app.session && !app.session.demo) {
-      apiRequest('/hum/history').then(rows => { if (Array.isArray(rows)) setServerHumLogs(rows); }).catch(() => {});
-    }
-  }, [filter, app.session]);
+    setServerHumLogs(null);
+    if (filter !== 'hum' || !isApiSession) return;
+    let active = true;
+    apiRequest('/hum/history')
+      .then(rows => {
+        if (active && Array.isArray(rows)) setServerHumLogs(rows);
+      })
+      .catch(() => {
+        if (active) setServerHumLogs([]);
+      });
+    return () => { active = false; };
+  }, [filter, isApiSession, app.session?.id, app.session?.email]);
 
   const liked = songsData.filter(song => likedIds.includes(song.id));
   const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').toLowerCase();
@@ -74,8 +83,8 @@ export function LibraryPage() {
   ];
 
   const openCreate = () => app.openDialog(app.session ? 'playlist-editor' : 'signin', { folderId: folderId || null });
-  const combinedHum = serverHumLogs.length
-    ? serverHumLogs.map(l => ({
+  const combinedHum = isApiSession
+    ? (serverHumLogs || []).map(l => ({
         id: l.id,
         trackId: l.track?.id,
         title: l.track?.title || 'Chưa nhận diện rõ',
@@ -299,7 +308,7 @@ export function LibraryPage() {
                     )}
                     <button
                       type="button"
-                      onClick={() => { app.removeHumHistory(entry.id); setServerHumLogs(s => s.filter(x => x.id !== entry.id)); }}
+                      onClick={() => { app.removeHumHistory(entry.id); setServerHumLogs(s => Array.isArray(s) ? s.filter(x => x.id !== entry.id) : s); }}
                       className="ui-icon-button hover:text-sonara-error"
                       aria-label="Xóa lần hum này"
                     >

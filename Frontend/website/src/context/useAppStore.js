@@ -6,6 +6,7 @@ import { usePlayerStore } from './usePlayerStore.js';
 import { emptyLibrary, libraryFields, libraryIdentity, snapshotLibrary } from '../utils/localLibrary.js';
 import { normalizeEmail, testLibraryEmail, testLibraryVersion } from '../utils/testLibrary.js';
 import { apiRequest, setStoredTokens } from '../lib/apiClient.js';
+import { logout as adminLogout } from '../services/adminService.js';
 
 const defaultProfile = { name: 'Người nghe', bio: '', avatar: '/images/catalog-placeholder.svg' };
 const union = (left, right) => [...new Set([...left, ...right])];
@@ -135,11 +136,15 @@ export const useAppStore = create(persist((set, get) => ({
   })),
   removeHumHistory: id => {
     set(state => ({ humHistory: state.humHistory.filter(i => i.id !== id) }));
-    apiRequest(`/hum/history/${id}`, { method: 'DELETE' }).catch(() => {});
+    if (get().session && !get().session.demo) {
+      apiRequest(`/hum/history/${id}`, { method: 'DELETE' }).catch(() => {});
+    }
   },
   clearHumHistory: () => {
     set({ humHistory: [] });
-    apiRequest('/hum/history', { method: 'DELETE' }).catch(() => {});
+    if (get().session && !get().session.demo) {
+      apiRequest('/hum/history', { method: 'DELETE' }).catch(() => {});
+    }
   },
 
   addSearchHistory: term => {
@@ -163,11 +168,16 @@ export const useAppStore = create(persist((set, get) => ({
     bio: extra.bio,
   }, name),
 
-  signInWithApi: async (email, password) => {
+  signInWithApi: async (email, password, otpCode) => {
+    const body = { email, password, device_name: 'Sonara Web' };
+    if (otpCode) body.otp_code = otpCode;
     const data = await apiRequest('/auth/login', {
       method: 'POST',
-      body: { email, password, device_name: 'Sonara Web' },
+      body,
     });
+    if (data?.requires_2fa) {
+      return { requires_2fa: true, email: data.email, role: data.role };
+    }
     setStoredTokens({ token: data.token, refresh_token: data.refresh_token });
     changeSession(set, get, { ...data.user, demo: false }, data.user.name);
     set({ demoPlan: data.user.plan || 'free' });
@@ -197,8 +207,14 @@ export const useAppStore = create(persist((set, get) => ({
     } catch {}
   },
 
-  signOut: () => {
-    apiRequest('/auth/logout', { method: 'POST' }).catch(() => {});
+  signOut: (options = {}) => {
+    const current = get().session;
+    if (current && !current.demo) {
+      apiRequest('/auth/logout', { method: 'POST' }).catch(() => {});
+      if (!options?.skipAdminLogout && current.role === 'admin') {
+        adminLogout().catch(() => {});
+      }
+    }
     setStoredTokens(null);
     changeSession(set, get, null);
   },
@@ -299,19 +315,32 @@ export const useAppStore = create(persist((set, get) => ({
   setEpisodeProgress: (id, seconds) => set(state => ({ episodeProgress: { ...state.episodeProgress, [id]: seconds } })),
 }), {
   name: 'sonara-workspace-v1',
-  version: 3,
+  version: 4,
   migrate: (state, version) => {
+    let nextState = state || {};
     if (version < 2) {
-      return {
-        ...state,
-        playlists: (state.playlists || []).filter(p => p.owned).map(p => ({ ...p, songIds: [] })),
+      nextState = {
+        ...nextState,
+        playlists: (nextState.playlists || []).filter(p => p.owned).map(p => ({ ...p, songIds: [] })),
         importedTracks: [], importJobs: [], pendingImportIds: [], audioVersions: {}, history: [],
         listeningActivity: {}, savedAlbumIds: [], savedPlaylistIds: [], followedShowIds: [],
         savedEpisodeIds: [], followedUserIds: [], notifications: [],
-        profile: state.session ? state.profile : defaultProfile,
+        profile: nextState.session ? nextState.profile : defaultProfile,
       };
     }
-    return { ...state, humHistory: state.humHistory || [], searchHistory: state.searchHistory || [] };
+    if (version < 4) {
+      // Drop pre-v4 humHistory/searchHistory because ownership per account was not tracked
+      return {
+        ...nextState,
+        humHistory: [],
+        searchHistory: [],
+      };
+    }
+    return {
+      ...nextState,
+      humHistory: Array.isArray(nextState.humHistory) ? nextState.humHistory : [],
+      searchHistory: Array.isArray(nextState.searchHistory) ? nextState.searchHistory : [],
+    };
   },
   storage: createJSONStorage(() => browserStorage),
   merge: (persisted, current) => ({ ...current, ...persisted }),

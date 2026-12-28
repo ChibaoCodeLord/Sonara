@@ -156,13 +156,23 @@ const txSchema = new Schema(
     amount_vnd: { type: Number, required: true },
     discount_vnd: { type: Number, default: 0 },
     promo_code: { type: String, default: '' },
+    promo_consumed: { type: Boolean, default: false },
+    promo_note: { type: String, default: '' },
     method: { type: String, enum: ['vnpay', 'momo', 'card'], required: true },
-    status: { type: String, enum: ['PAID', 'FAILED', 'REFUNDED'], default: 'PAID', index: true },
-    reference: { type: String, required: true },
+    status: { type: String, enum: ['PENDING', 'PAID', 'FAILED', 'REFUNDED'], default: 'PENDING', index: true },
+    reference: { type: String, required: true, unique: true },
+    provider_tx_id: { type: String, default: null },
+    paid_at: { type: Date, default: null },
+    webhook_verified_at: { type: Date, default: null },
     refund_reason: { type: String, default: '' },
+    refunded_by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     refunded_at: { type: Date, default: null },
   },
   options,
+);
+txSchema.index(
+  { provider_tx_id: 1 },
+  { unique: true, partialFilterExpression: { provider_tx_id: { $type: 'string' } } },
 );
 export const Transaction = mongoose.model('Transaction', txSchema, 'transactions');
 

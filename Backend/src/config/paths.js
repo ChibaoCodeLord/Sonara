@@ -38,5 +38,6 @@ export const PATHS = {
 
 export const qbhCheckpointsDir = path.join(PATHS.qbhDataRoot, 'checkpoints');
 export const qbhLibraryDir = path.join(PATHS.qbhDataRoot, 'library');
+export const qbhLibraryUnindexedDir = path.join(PATHS.qbhDataRoot, 'library_unindexed');
 export const qbhCatalogDir = path.join(PATHS.qbhDataRoot, 'catalog_library');
 export const qbhCacheDir = path.join(PATHS.qbhDataRoot, '.cache');

@@ -20,6 +20,7 @@ import * as users from '../services/admin/adminUsers.service.js';
 import * as ops from '../services/admin/adminOps.service.js';
 import * as platform from '../services/admin/adminPlatform.service.js';
 import * as adminHum from '../services/hum/index.js';
+import * as adminYoutube from '../services/admin/adminYoutube.service.js';
 import { streamAudioFile } from '../services/media/audioStream.service.js';
 import { previewSession, streamPreview } from '../services/admin/adminMedia.service.js';
 import { inspectCover } from '../services/admin/adminMetadata.service.js';
@@ -58,6 +59,19 @@ router.get(
       return res.status(401).json({ success: false, message: 'Liên kết audio demo đã hết hạn hoặc không hợp lệ.' });
     }
     return streamAudioFile(await adminHum.resolveDemoAudioFile(req.params.filename), req.headers.range, res);
+  }),
+);
+router.get(
+  '/youtube/jobs/:id/audio',
+  asyncHandler(async (req, res) => {
+    if (!adminHum.verifyHumAudioSignature(`yt:${req.params.id}`, req.query.exp, req.query.sig)) {
+      return res.status(401).json({ success: false, message: 'Liên kết audio đã hết hạn hoặc không hợp lệ.' });
+    }
+    const { filePath, filename } = await adminYoutube.resolveYoutubeAudioFile(req.params.id);
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    }
+    return streamAudioFile(filePath, req.headers.range, res);
   }),
 );
 router.use(protect, restrictTo('admin'));
@@ -285,9 +299,17 @@ router.get(
   '/hum/library-pool',
   respond((r) => adminHum.getLibraryPool(r.query)),
 );
+router.get(
+  '/hum/indexing-status',
+  respond(() => adminHum.getIndexingStatus()),
+);
 router.post(
   '/hum/index-batch',
   respond((r) => adminHum.indexBatch(r.user, r.body)),
+);
+router.post(
+  '/hum/remove-embedding',
+  respond((r) => adminHum.indexBatch(r.user, { ...r.body, mode: 'unindex' })),
 );
 router.post(
   '/hum/songs/upload',
@@ -310,6 +332,26 @@ router.post(
 router.post(
   '/hum/feedback',
   respond((r) => adminHum.adminSaveFeedback(r.user, r.body)),
+);
+router.get(
+  '/youtube/status',
+  respond(() => adminYoutube.getYoutubeAdminStatus()),
+);
+router.post(
+  '/youtube/jobs',
+  respond((r) => adminYoutube.createYoutubeJob(r.user, r.body), 202),
+);
+router.get(
+  '/youtube/jobs/:id',
+  respond((r) => adminYoutube.getYoutubeJob(r.params.id)),
+);
+router.delete(
+  '/youtube/jobs/:id',
+  respond((r) => adminYoutube.removeYoutubeJob(r.user, r.params.id)),
+);
+router.post(
+  '/youtube/jobs/:id/send-to-embedding',
+  respond((r) => adminYoutube.sendYoutubeJobToEmbedding(r.user, r.params.id, r.body)),
 );
 router.get(
   '/business',

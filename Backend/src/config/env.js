@@ -28,4 +28,9 @@ export const ENV = {
   API_RATE_LIMIT: positive('API_RATE_LIMIT', (process.env.NODE_ENV || 'development') === 'production' ? 100 : 3000),
   TRUST_PROXY: trustProxy && trustProxy !== 'false' ? Number(trustProxy) : false,
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
+  PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET || '',
+  HUM_MATCH_MIN_SCORE: (() => {
+    const v = Number(process.env.HUM_MATCH_MIN_SCORE);
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.45;
+  })(),
 };

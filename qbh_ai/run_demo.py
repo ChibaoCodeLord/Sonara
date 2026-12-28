@@ -96,6 +96,7 @@ def main():
             parsed=urlparse(self.path);path=parsed.path
             try:
                 if path=='/health':return self.send({'online':True,'model':engine.info,'corpus_source':engine.corpus_source,'indexing':engine.indexing_status,'indexed_tracks':len(engine.songs)})
+                if path=='/api/indexing-status':return self.send({'online':True,'corpus_source':engine.corpus_source,'indexing':engine.indexing_status,'indexed_tracks':len(engine.songs)})
                 if path=='/api/state':return self.send(state())
                 if path.startswith('/query-preview/'):
                     with lock:
@@ -149,7 +150,7 @@ def main():
             path=urlparse(self.path).path
             if path=='/api/shutdown':
                 self.send({'ok':True});threading.Thread(target=self.server.shutdown,daemon=True).start();return
-            if path not in {'/api/search','/api/add-song','/api/self-test','/api/reindex','/api/feedback','/api/model','/api/corpus'}:
+            if path not in {'/api/search','/api/add-song','/api/self-test','/api/reindex','/api/embed-files','/api/remove-songs','/api/feedback','/api/model','/api/corpus'}:
                 return self.send({'error':'Not found'},404)
             try:
                 length=int(self.headers.get('Content-Length','0'))
@@ -163,6 +164,33 @@ def main():
                     bg=bool(payload.get('background',True)) if isinstance(payload,dict) else True
                     engine.switch_corpus(corpus_source,background=bg)
                     return self.send(state())
+                if path=='/api/embed-files':
+                    payload=json.loads(data) if data else {}
+                    corpus_source=payload.get('corpus_source') if isinstance(payload,dict) else None
+                    filenames=payload.get('filenames') if isinstance(payload,dict) and isinstance(payload.get('filenames'),list) else []
+                    bg=bool(payload.get('background',True)) if isinstance(payload,dict) else True
+                    if bg:
+                        status=engine.start_background_upsert(filenames,corpus_source=corpus_source)
+                        return self.send({'indexing':status,'corpus_source':engine.corpus_source})
+                    acquired=lock.acquire(timeout=10.0)
+                    if not acquired:return self.send({'error':'Đang xử lý một yêu cầu khác'},409)
+                    try:
+                        songs=engine.upsert_files(filenames,corpus_source=corpus_source)
+                        return self.send({'songs':songs,'indexing':engine.indexing_status,'corpus_source':engine.corpus_source})
+                    finally:lock.release()
+                if path=='/api/remove-songs':
+                    payload=json.loads(data) if data else {}
+                    acquired=lock.acquire(timeout=10.0)
+                    if not acquired:return self.send({'error':'Đang xử lý một yêu cầu khác'},409)
+                    try:
+                        res=engine.remove_songs(
+                            catalog_track_ids=payload.get('catalog_track_ids') if isinstance(payload,dict) else None,
+                            song_ids=payload.get('song_ids') if isinstance(payload,dict) else None,
+                            filenames=payload.get('filenames') if isinstance(payload,dict) else None,
+                            corpus_source=payload.get('corpus_source') if isinstance(payload,dict) else None,
+                        )
+                        return self.send(res)
+                    finally:lock.release()
                 acquired=lock.acquire(timeout=3.0) if path=='/api/search' else lock.acquire(blocking=False)
                 if not acquired:return self.send({'error':'Đang xử lý một yêu cầu khác'},409)
                 try:

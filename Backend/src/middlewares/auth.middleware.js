@@ -3,6 +3,7 @@ import { ENV } from '../config/env.js';
 import { ApiError } from '../utils/apiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { User, UserSession } from '../models/index.js';
+import { isValidAdminTier } from '../utils/adminAuth.js';
 export const protect = asyncHandler(async (req, _res, next) => {
   const match = /^Bearer ([^\s]+)$/.exec(req.headers.authorization || '');
   if (!match) throw new ApiError(401, 'Bạn chưa đăng nhập. Vui lòng cung cấp token hợp lệ.');
@@ -23,23 +24,38 @@ export const protect = asyncHandler(async (req, _res, next) => {
   if (user.status && user.status.toLowerCase() !== 'active')
     throw new ApiError(403, 'Tài khoản đã bị khóa hoặc tạm ngưng.');
   req.user = user;
-  req.auth = { sessionId: session._id };
+  req.auth = { sessionId: session._id, authScope: session.auth_scope || 'user' };
   next();
 });
 export const restrictTo =
   (...roles) =>
   (req, _res, next) => {
     if (!req.user) throw new ApiError(401, 'Bạn chưa đăng nhập.');
-    if (!roles.includes(req.user.role || 'user'))
-      throw new ApiError(403, 'Bạn không có quyền thực hiện hành động này.');
+    const role = req.user.role || 'user';
+    if (!roles.includes(role)) throw new ApiError(403, 'Bạn không có quyền thực hiện hành động này.');
+    if (roles.includes('admin') && role === 'admin') {
+      if (!isValidAdminTier(req.user.admin_tier)) {
+        throw new ApiError(403, 'Tài khoản quản trị chưa được gán cấp quyền hợp lệ.');
+      }
+      if (req.auth?.authScope !== 'admin') {
+        throw new ApiError(401, 'Phiên hiện tại cần đăng nhập lại để sử dụng quyền quản trị.');
+      }
+    }
     next();
   };
 export const restrictAdminTier =
   (...tiers) =>
   (req, _res, next) => {
     if (!req.user || req.user.role !== 'admin') throw new ApiError(403, 'Yêu cầu quyền quản trị.');
-    if (!tiers.includes(req.user.admin_tier || 'super_admin'))
+    if (!isValidAdminTier(req.user.admin_tier)) {
+      throw new ApiError(403, 'Tài khoản quản trị chưa được gán cấp quyền hợp lệ.');
+    }
+    if (req.auth?.authScope !== 'admin') {
+      throw new ApiError(401, 'Phiên hiện tại cần đăng nhập lại để sử dụng quyền quản trị.');
+    }
+    if (!tiers.includes(req.user.admin_tier)) {
       throw new ApiError(403, 'Cấp quản trị của bạn không có quyền thực hiện thao tác này.');
+    }
     next();
   };
 export const optionalAuth = (req, res, next) => (req.headers.authorization ? protect(req, res, next) : next());

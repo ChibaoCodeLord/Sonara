@@ -9,7 +9,9 @@
 music_crawl/
 music_crawl/**
 
-# Project documentation, plans, reports, and screenshots
+# Project datasets, humming test audio, documentation, plans, reports, and screenshots
+data/
+data/**
 doc/
 doc/**
 docs/
