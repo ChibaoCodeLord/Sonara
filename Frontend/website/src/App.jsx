@@ -1,6 +1,6 @@
 import React, { lazy, Suspense } from 'react';
 import { createBrowserRouter,RouterProvider, Routes, Route } from 'react-router-dom';
-import { MainLayout } from './components/layout/MainLayout';
+import { MainLayout } from './layouts/MainLayout';
 import { HomePage } from './pages/HomePage';
 import { ChartsPage } from './pages/ChartsPage';
 import { LibraryPage } from './pages/LibraryPage';
@@ -29,8 +29,8 @@ const ActivityPage = loadScreen(() => import('./pages/ActivityPage'), 'ActivityP
 const ImportPage = loadScreen(() => import('./pages/ImportPage'), 'ImportPage');
 const YouTubeCatalogPage = loadScreen(() => import('./pages/YouTubeCatalogPage'), 'YouTubeCatalogPage');
 const OnboardingPage = loadScreen(() => import('./pages/OnboardingPage'), 'OnboardingPage');
-const AdminApp=lazy(()=>import('./admin/AdminApp'));
-const CreatorApp=lazy(()=>import('./creator/CreatorApp'));
+const AdminApp=lazy(()=>import('./features/admin/AdminApp'));
+const CreatorApp=lazy(()=>import('./features/creator/CreatorApp'));
 
 function AppRoutes() {
   return (

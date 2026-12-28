@@ -12,7 +12,7 @@ const playlistSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Tên playlist là bắt buộc'],
       trim: true,
-      maxlength:200,
+      maxlength: 200,
     },
     description: {
       type: String,
@@ -30,10 +30,10 @@ const playlistSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    collaborator_ids: {type:[mongoose.Schema.Types.ObjectId],ref:'User',default:[]},
-    revision: {type:Number,default:0},
-    is_ai_generated: {type:Boolean,default:false},
-    updated_at: {type:Date,default:Date.now},
+    collaborator_ids: { type: [mongoose.Schema.Types.ObjectId], ref: 'User', default: [] },
+    revision: { type: Number, default: 0 },
+    is_ai_generated: { type: Boolean, default: false },
+    updated_at: { type: Date, default: Date.now },
     created_at: {
       type: Date,
       default: Date.now,
@@ -44,7 +44,7 @@ const playlistSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 playlistSchema.index({ owner_id: 1, created_at: -1 });

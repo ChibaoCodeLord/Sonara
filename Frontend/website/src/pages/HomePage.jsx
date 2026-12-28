@@ -2,16 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Pause, Mic, ArrowRight } from 'lucide-react';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
-import { useRemoteCatalogStore } from '../store/useRemoteCatalogStore';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useRemoteCatalogStore } from '../context/useRemoteCatalogStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { SectionHeading, ContentCard } from '../components/ui/Screen';
 import { CatalogState } from '../components/ui/CatalogState';
 import { YouTubeTrackCard } from '../components/ui/YouTubeTrackCard';
 import { SkeletonCard } from '../components/ui/DesignPrimitives';
 import { playableTrack } from '../utils/catalogEntities';
 import { viDemoTracks, viEditorialFeatured } from '../data/viSeedData';
-import { apiRequest } from '../utils/apiClient';
+import { apiRequest } from '../lib/apiClient';
 
 function greetingByHour() {
   const h = new Date().getHours();

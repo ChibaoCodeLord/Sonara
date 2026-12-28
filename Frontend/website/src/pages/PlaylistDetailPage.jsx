@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Play, Pause, Shuffle, Heart, MoreHorizontal, Plus, Lock, Globe, Mic, Search, GripVertical } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { useCatalog } from '../hooks/useCatalog';
 import { TrackRow } from '../components/ui/TrackRow';
 import { SectionHeading, EmptyState, NotFound } from '../components/ui/Screen';

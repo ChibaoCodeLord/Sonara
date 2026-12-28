@@ -25,7 +25,7 @@ const trackArtistSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 trackArtistSchema.index({ track_id: 1, artist_id: 1 });

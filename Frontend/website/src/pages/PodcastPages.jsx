@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Play, Pause, Bookmark, Check, Headphones, RotateCcw } from 'lucide-react';
 import { podcastsData } from '../data/catalog';
 import { viPodcastShows } from '../data/viSeedData';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { PageHeading, ContentCard, SectionHeading, NotFound } from '../components/ui/Screen';
 import { formatTime } from '../utils/formatters';
 

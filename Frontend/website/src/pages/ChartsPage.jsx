@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUp, ArrowDown, Minus, Play } from 'lucide-react';
 import { useCatalog } from '../hooks/useCatalog';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { TrackRow } from '../components/ui/TrackRow';
 import { PageHeading, EmptyState } from '../components/ui/Screen';
 import { CatalogState } from '../components/ui/CatalogState';

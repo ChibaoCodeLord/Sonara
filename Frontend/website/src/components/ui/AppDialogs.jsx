@@ -5,15 +5,15 @@ import {
   Lock, Globe, Copy, Monitor, Speaker, Check, Bell, FolderPlus, ArrowUp, ArrowDown,
   Flag, Mic2, AlertTriangle
 } from 'lucide-react';
-import { useAppStore } from '../../store/useAppStore';
-import { usePlayerStore } from '../../store/usePlayerStore';
+import { useAppStore } from '../../context/useAppStore';
+import { usePlayerStore } from '../../context/usePlayerStore';
 import { useOverlayFocus } from '../../hooks/useOverlayFocus';
 import { useCatalog } from '../../hooks/useCatalog';
 import { useCatalogEntities } from '../../hooks/useCatalogEntities';
 import { Notice, EmptyState } from './Screen';
 import { QrCodeSvg, StatusNotice } from './DesignPrimitives';
 import { playableTrack } from '../../utils/catalogEntities';
-import { apiRequest } from '../../utils/apiClient';
+import { apiRequest } from '../../lib/apiClient';
 
 export function Modal({ title, description, onClose, children }) {
   const ref = useOverlayFocus(true, onClose);

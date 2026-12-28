@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { Search, X, Mic, Clock, Play } from 'lucide-react';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
 import { TrackRow } from '../components/ui/TrackRow';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { podcastsData, publicUsers } from '../data/catalog';
 import { viGenres, viPodcastShows } from '../data/viSeedData';
 import { CatalogState } from '../components/ui/CatalogState';

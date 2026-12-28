@@ -1,7 +1,7 @@
 import app from './app.js';
 import { ENV } from './config/env.js';
 import { connectDB } from './config/db.js';
-import {recoverAudits} from './services/adminOps.service.js';
+import { recoverAudits } from './services/admin/adminOps.service.js';
 
 // Xử lý lỗi uncaughtException (lỗi đồng bộ chưa bắt)
 process.on('uncaughtException', (err) => {

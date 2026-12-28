@@ -1,0 +1,83 @@
+name: sonara-pbl6
+
+services:
+  qbh:
+    build:
+      context: ./qbh_ai
+      dockerfile: Dockerfile
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu126}
+    image: sonara-qbh:latest
+    container_name: sonara-qbh
+    restart: unless-stopped
+    environment:
+      QBH_HOST: 0.0.0.0
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "7860:7860"
+    volumes:
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/checkpoints:/app/qbh_ai/checkpoints
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/catalog_library:/app/qbh_ai/catalog_library
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/stems:/app/qbh_ai/stems
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/.cache:/app/qbh_ai/.cache
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/feedback:/app/qbh_ai/feedback
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/library:/app/qbh_ai/library
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  backend:
+    build:
+      context: ./Backend
+      dockerfile: Dockerfile
+    image: sonara-backend:latest
+    container_name: sonara-backend
+    restart: unless-stopped
+    env_file:
+      - ./Backend/.env
+    environment:
+      PORT: "5000"
+      NODE_ENV: ${NODE_ENV:-production}
+      API_RATE_LIMIT: "1000"
+      CORS_ORIGIN: "*"
+      QBH_SERVICE_URL: http://qbh:7860
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./Backend/uploads:/app/Backend/uploads
+      - ./Backend/temp:/app/Backend/temp
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/checkpoints:/app/qbh_ai/checkpoints
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/catalog_library:/app/qbh_ai/catalog_library
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/library:/app/qbh_ai/library
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/.cache:/app/qbh_ai/.cache
+    depends_on:
+      qbh:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/v1/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./Frontend/website
+      dockerfile: Dockerfile
+    image: sonara-frontend:latest
+    container_name: sonara-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

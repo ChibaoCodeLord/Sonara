@@ -14,6 +14,7 @@ try {
   if (user) {
     user.display_name = name;
     user.role = 'admin';
+    user.admin_tier = 'super_admin';
     user.status = 'active';
     user.password_hash = rawPassword; // pre('save') will hash it
     await user.save();
@@ -23,6 +24,7 @@ try {
       email,
       display_name: name,
       role: 'admin',
+      admin_tier: 'super_admin',
       status: 'active',
       password_hash: rawPassword // pre('save') will hash it
     });

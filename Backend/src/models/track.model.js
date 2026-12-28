@@ -16,20 +16,33 @@ const trackSchema = new mongoose.Schema(
     spotify_url: { type: String, default: '' },
     catalog_source: { type: String, default: 'local' },
     imported_at: { type: Date },
-    deleted_at: {type:Date,default:null},
-    moderation_status: {type:String,enum:['PUBLISHED','BANNED','ARCHIVED','UNRELEASED']},
-    revision: {type:Number,default:0},
+    deleted_at: { type: Date, default: null },
+    moderation_status: { type: String, enum: ['PUBLISHED', 'BANNED', 'ARCHIVED', 'UNRELEASED'] },
+    revision: { type: Number, default: 0 },
     audio_cache: { type: mongoose.Schema.Types.Mixed },
     spotify_metadata: { type: mongoose.Schema.Types.Mixed },
     youtube: {
-      type: new mongoose.Schema({
-        status: { type: String, enum: ['pending', 'matched', 'review', 'unmatched', 'error'], default: 'pending' },
-        video_id: String, url: String, embed_url: String, title: String, channel_title: String,
-        duration_seconds: Number, match_score: Number, search_provider: String, embed_check: String,
-        playback_status: { type: String, enum: ['available', 'blocked', 'unknown'] }, playback_checked_at: Date,
-        checked_at: Date, error: String, candidates: { type: [mongoose.Schema.Types.Mixed], default: [] }
-      }, { _id: false }),
-      default: undefined
+      type: new mongoose.Schema(
+        {
+          status: { type: String, enum: ['pending', 'matched', 'review', 'unmatched', 'error'], default: 'pending' },
+          video_id: String,
+          url: String,
+          embed_url: String,
+          title: String,
+          channel_title: String,
+          duration_seconds: Number,
+          match_score: Number,
+          search_provider: String,
+          embed_check: String,
+          playback_status: { type: String, enum: ['available', 'blocked', 'unknown'] },
+          playback_checked_at: Date,
+          checked_at: Date,
+          error: String,
+          candidates: { type: [mongoose.Schema.Types.Mixed], default: [] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     title: {
       type: String,
@@ -107,13 +120,16 @@ const trackSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 trackSchema.index({ title: 'text' });
 trackSchema.index({ source_key: 1 }, { unique: true, partialFilterExpression: { source_key: { $type: 'string' } } });
 trackSchema.index({ spotify_id: 1 }, { unique: true, partialFilterExpression: { spotify_id: { $type: 'string' } } });
-trackSchema.index({ musicbrainz_id: 1 }, { unique: true, partialFilterExpression: { musicbrainz_id: { $type: 'string' } } });
+trackSchema.index(
+  { musicbrainz_id: 1 },
+  { unique: true, partialFilterExpression: { musicbrainz_id: { $type: 'string' } } },
+);
 trackSchema.index({ audius_id: 1 }, { unique: true, partialFilterExpression: { audius_id: { $type: 'string' } } });
 trackSchema.index({ archive_id: 1 }, { unique: true, partialFilterExpression: { archive_id: { $type: 'string' } } });
 

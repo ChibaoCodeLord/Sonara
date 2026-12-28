@@ -26,7 +26,7 @@ async function logout(page) {
 }
 (async () => {
   try {
-    const { fetchActiveCatalog } = await import('../src/utils/remoteCatalog.js');
+    const { fetchActiveCatalog } = await import('../src/services/remoteCatalogService.js');
     const { createTestLibrary } = await import('../src/utils/testLibrary.js');
     const catalog = await fetchActiveCatalog(fetch, process.env.CATALOG_API_URL || 'http://127.0.0.1:5000/api/v1/catalog');
     const fixture = createTestLibrary(catalog.tracks, { email, dataset: catalog.dataset });

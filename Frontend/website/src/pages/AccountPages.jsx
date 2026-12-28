@@ -5,10 +5,10 @@ import {
   Check, Crown, ArrowRight, ShieldCheck, User, Bell, Headphones,
   CreditCard, LogOut, Sun, CheckCircle2, XCircle, Monitor, Search, AlertTriangle
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { PageHeading, EmptyState, SectionHeading } from '../components/ui/Screen';
 import { StatusNotice } from '../components/ui/DesignPrimitives';
-import { apiRequest } from '../utils/apiClient';
+import { apiRequest } from '../lib/apiClient';
 
 const plans = [
   { id: 'free', name: 'Miễn phí', price: 0, label: 'Nghe nhạc cơ bản mỗi ngày', features: ['Nghe toàn bộ catalog công khai', 'Tạo và chia sẻ playlist', 'Hum to Search 15 lượt / ngày'] },
@@ -225,7 +225,7 @@ export function CheckoutPage() {
   const plan = plans.find(item => item.id === params.get('plan') && item.price > 0);
   const [method, setMethod] = useState('vnpay');
   const [promo, setPromo] = useState('');
-  const [simulateFail, setSimulateFail] = useState(false);
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   if (!plan) {
@@ -238,20 +238,24 @@ export function CheckoutPage() {
 
   const submit = async e => {
     e.preventDefault();
+    if (!app.session || app.session.demo) {
+      navigate(`/login?next=${encodeURIComponent(`/checkout?plan=${plan.id}`)}`);
+      return;
+    }
+    setError('');
     setBusy(true);
     try {
-      let resultStatus = simulateFail ? 'failed' : 'success';
-      let ref = 'SNR-LOCAL';
-      try {
-        const order = await apiRequest('/checkout/orders', {
-          method: 'POST',
-          body: { plan_code: plan.id, method, promo_code: promo.trim(), simulate_status: simulateFail ? 'failed' : 'paid' },
-        });
-        resultStatus = order.status === 'PAID' ? 'success' : 'failed';
-        ref = order.reference;
-      } catch {}
-      if (resultStatus === 'success') app.setDemoPlan(plan.id);
-      navigate(`/checkout/result?status=${resultStatus}&plan=${plan.id}&ref=${encodeURIComponent(ref)}`);
+      const order = await apiRequest('/checkout/orders', {
+        method: 'POST',
+        body: { plan_code: plan.id, method, promo_code: promo.trim() || undefined },
+      });
+      const resultStatus =
+        order.status === 'PAID' ? 'success' : order.status === 'FAILED' ? 'failed' : 'pending';
+      navigate(
+        `/checkout/result?status=${resultStatus}&plan=${plan.id}&ref=${encodeURIComponent(order.reference)}`,
+      );
+    } catch (err) {
+      setError(err.message || 'Không thể tạo đơn thanh toán. Vui lòng thử lại.');
     } finally {
       setBusy(false);
     }
@@ -283,13 +287,15 @@ export function CheckoutPage() {
             <input className="ui-field font-mono uppercase" value={promo} onChange={e => setPromo(e.target.value)} placeholder="VD: SONARA20" />
           </label>
 
-          <label className="flex items-center gap-2 text-[12px] text-sonara-secondary">
-            <input type="checkbox" checked={simulateFail} onChange={e => setSimulateFail(e.target.checked)} className="accent-[#E5383B]" />
-            Kiểm thử trường hợp giao dịch thất bại
-          </label>
+          {error && (
+            <div role="alert" className="ui-error">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
 
           <button type="submit" disabled={busy} className="ui-button w-full">
-            {busy ? 'Đang xử lý thanh toán…' : `Thanh toán ${money(plan.price)}`}
+            {busy ? 'Đang tạo đơn hàng…' : `Tạo đơn thanh toán ${money(plan.price)}`}
           </button>
         </form>
 
@@ -309,7 +315,7 @@ export function CheckoutPage() {
               <span className="font-mono">{money(plan.price)}</span>
             </div>
           </div>
-          <StatusNotice variant="info">Có thể hủy gia hạn bất cứ lúc nào trong Cài đặt → Gói & Thanh toán.</StatusNotice>
+          <StatusNotice variant="info">Gói chỉ được kích hoạt sau khi cổng thanh toán xác nhận giao dịch thành công.</StatusNotice>
         </aside>
       </div>
     </div>
@@ -318,22 +324,28 @@ export function CheckoutPage() {
 
 export function CheckoutResultPage() {
   const [params] = useSearchParams();
-  const success = params.get('status') === 'success';
+  const status = params.get('status') || 'pending';
+  const success = status === 'success';
+  const pending = status === 'pending';
   const ref = params.get('ref') || 'SNR-2026';
-  const Icon = success ? CheckCircle2 : XCircle;
+  const Icon = success ? CheckCircle2 : pending ? CreditCard : XCircle;
   return (
     <div className="ui-page max-w-xl mx-auto py-10">
       <div className="ui-panel text-center py-10 space-y-4">
-        <Icon size={52} className={`mx-auto ${success ? 'text-sonara-success' : 'text-sonara-error'}`} />
-        <h1 className="text-[26px] font-bold">{success ? 'Thanh toán thành công' : 'Giao dịch chưa hoàn tất'}</h1>
+        <Icon size={52} className={`mx-auto ${success ? 'text-sonara-success' : pending ? 'text-sonara-warning' : 'text-sonara-error'}`} />
+        <h1 className="text-[26px] font-bold">
+          {success ? 'Thanh toán thành công' : pending ? 'Đang chờ xác nhận thanh toán' : 'Giao dịch chưa hoàn tất'}
+        </h1>
         <p className="text-[14px] text-sonara-secondary">
           {success
             ? `Gói Premium của bạn đã được kích hoạt (Mã tham chiếu: ${ref}).`
+            : pending
+            ? `Đơn hàng ${ref} đã được tạo ở trạng thái chờ thanh toán. Gói sẽ tự động kích hoạt ngay sau khi hệ thống nhận xác nhận từ cổng thanh toán.`
             : 'Chưa có khoản tiền nào được trừ. Vui lòng kiểm tra lại phương thức thanh toán và thử lại.'}
         </p>
         <div className="ui-actions justify-center pt-2">
-          <Link className="ui-button" to={success ? '/settings?tab=billing' : `/checkout?plan=${encodeURIComponent(params.get('plan') || 'individual')}`}>
-            {success ? 'Xem gói của tôi' : 'Thử thanh toán lại'}
+          <Link className="ui-button" to={success || pending ? '/settings?tab=billing' : `/checkout?plan=${encodeURIComponent(params.get('plan') || 'individual')}`}>
+            {success ? 'Xem gói của tôi' : pending ? 'Kiểm tra trạng thái gói' : 'Thử thanh toán lại'}
           </Link>
           <Link className="ui-button ui-button-secondary" to="/">Về trang chủ</Link>
         </div>

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { useAppStore } from '../store/useAppStore';
-import { mediaRequest } from '../utils/mediaApi';
+import { useAppStore } from '../context/useAppStore';
+import { mediaRequest } from '../services/mediaService';
 
 // Imports continue while browsing other pages; a reload resumes pending job IDs.
 export function useMediaImportSync() {

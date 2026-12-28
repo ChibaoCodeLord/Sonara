@@ -6,7 +6,7 @@ import { ENV } from './env.js';
 if (ENV.MONGO_URI && ENV.MONGO_URI.startsWith('mongodb+srv://') && !process.env.VERCEL) {
   try {
     dns.setServers(['8.8.8.8', '1.1.1.1']);
-  } catch (e) {
+  } catch (_e) {
     // Bỏ qua nếu môi trường không cho phép cấu hình DNS
   }
 }

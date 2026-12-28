@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { youtubeAllTracks, youtubeTracks, youtubePlaylists } from '../src/data/youtubeCatalog.js';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
 import { songsData, youtubeTrack, blockedTrack } from './fixtures/tracks.mjs';
 
 test('legacy YouTube catalog and playlists are empty after backend migration', () => {

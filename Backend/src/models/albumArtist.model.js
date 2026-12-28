@@ -23,7 +23,7 @@ const albumArtistSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 albumArtistSchema.index({ album_id: 1, artist_id: 1 });

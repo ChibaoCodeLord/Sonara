@@ -1,0 +1,69 @@
+experiment_name: qbh_v8_2x_41f_256d_mb3072
+seed: 42
+device: auto
+
+audio:
+  sample_rate: 16000
+  chunk_seconds: 10.0
+  hop_seconds: 3.0
+  n_bins: 96
+  hop_size: 0.04
+  mean_size: 3
+  target_frames: 83
+
+model:
+  input_dim: 96
+  input_layer: conv2d2      # 2x time subsampling -> T_enc = 41 frames (~0.24s/frame), inherits 265/265 SHS100K weights
+  local_frames: 41
+  backbone_dim: 128
+  embedding_dim: 256
+  num_blocks: 6
+  attention_dim: 256
+  num_heads: 4
+  dropout: 0.1
+  num_subcenters: 3
+  arcface_scale: 32.0
+  arcface_margin: 0.25
+  num_prototypes: 4
+  lambda_grl: 0.2
+
+training:
+  epochs: 40
+  patience: 8
+  head_warmup_epochs: 2     # Stage 1 (Ep 1-2): freeze all 265/265 SHS100K backbone tensors, warm up 256-D projections + heads
+  freeze_blocks: 3          # Stage 2 (Ep 3-5): unfreeze Conv2dSubsampling2 + upper 3 Conformer blocks + ASP
+  gradual_unfreeze_epoch: 6 # Stage 3 (Ep 6-40): unfreeze all 6 Conformer blocks
+  songs_per_batch: 8
+  samples_per_song: 2
+  epoch_song_passes: 4
+  accumulation_steps: 4
+  lr_backbone: 1.0e-4
+  lr_embed: 5.0e-5
+  lr_heads: 5.0e-4
+  lr_unfreeze_lower: 1.5e-5
+  lr_unfreeze_upper: 5.0e-5
+  weight_decay: 0.01
+  grad_clip: 1.0
+  use_amp: true
+  ema_decay: 0.995
+  vocal_ratio: 0.75
+  label_smoothing: 0.10
+
+losses:
+  memory_capacity: 3072     # Optimal ~0.5-epoch fresh negatives for 244 songs (scale to 8192+ if >1,000 songs loaded)
+  margin: 0.20
+  mining_top_k: 5
+  global_triplet_weight: 1.0
+  supcon_weight: 0.35
+  supcon_temperature: 0.07
+  lat_weight: 1.0
+  sub_arcface_weight: 0.40
+  lac_weight: 0.25
+  grl_weight: 0.20
+  prototype_diversity_weight: 0.05
+
+retrieval:
+  csls_alpha: 0.25
+  csls_top_k_hub: 50
+  shortlist_top_k: 100
+  shingle_lengths: [8, 16]  # Scaled 2x from [4, 8] to preserve ~2s-4s phrase length at 41 frames

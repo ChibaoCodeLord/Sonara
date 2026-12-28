@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { useAppStore } from '../store/useAppStore';
-import { useRemoteCatalogStore } from '../store/useRemoteCatalogStore';
+import { useAppStore } from '../context/useAppStore';
+import { useRemoteCatalogStore } from '../context/useRemoteCatalogStore';
 import { createTestLibrary, normalizeEmail, testLibraryEmail, testLibraryVersion } from '../utils/testLibrary';
 
 export function useTestLibrary() {

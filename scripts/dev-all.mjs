@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const backendDir = path.join(rootDir, 'Backend');
 const frontendDir = path.join(rootDir, 'Frontend', 'website');
-const qbhDir = path.join(rootDir, 'qbh_engine');
+const qbhDir = path.join(rootDir, 'qbh_ai');
+const externalQbhDataDir = path.resolve(rootDir, '..', 'Sonara_Outside', 'qbh_data');
+const qbhDataDir = process.env.QBH_DATA_DIR
+  ? path.resolve(process.env.QBH_DATA_DIR)
+  : fs.existsSync(externalQbhDataDir)
+    ? externalQbhDataDir
+    : qbhDir;
 
 const args = process.argv.slice(2);
 const onlyFlagIdx = args.indexOf('--only');
@@ -63,10 +69,11 @@ const services = [
       '--search-mode',
       'v8_sota',
       '--checkpoint',
-      'checkpoints/qbh_final_v8_finetune_best.pth',
+      path.join(qbhDataDir, 'checkpoints', 'qbh_final_v8_finetune_best.pth'),
       '--corpus',
-      'demo_library',
+      'catalog',
     ],
+    env: { QBH_DATA_DIR: qbhDataDir },
   },
 ];
 
@@ -129,7 +136,7 @@ for (const svc of selected) {
     cwd: svc.cwd,
     shell: isWin && svc.cmd.endsWith('.cmd'),
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FORCE_COLOR: '1' },
+    env: { ...process.env, QBH_DATA_DIR: qbhDataDir, ...(svc.env || {}), FORCE_COLOR: '1' },
   });
   children.push(child);
   pipeLines(child.stdout, prefix, process.stdout);

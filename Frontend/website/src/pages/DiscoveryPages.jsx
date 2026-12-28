@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Play, Heart, MoreHorizontal, Bell, Disc3, Mic, Info } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { useCatalog } from '../hooks/useCatalog';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
 import { TrackRow } from '../components/ui/TrackRow';
@@ -10,7 +10,7 @@ import { CatalogState } from '../components/ui/CatalogState';
 import { CategoryCard } from '../components/ui/CategoryCard';
 import { PageHeading, SectionHeading, ContentCard, NotFound, EmptyState, Notice } from '../components/ui/Screen';
 import { formatTime } from '../utils/formatters';
-import { useRemoteCatalogStore } from '../store/useRemoteCatalogStore';
+import { useRemoteCatalogStore } from '../context/useRemoteCatalogStore';
 import { playableTrack, playbackLabel, sourceLabels } from '../utils/catalogEntities';
 import { viGenres, viDemoTracks, formatVnNumber } from '../data/viSeedData';
 

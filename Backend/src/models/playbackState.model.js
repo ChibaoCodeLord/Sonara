@@ -17,8 +17,8 @@ const playbackStateSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
-    current_index: {type:Number,default:0},
-    revision: {type:Number,default:0},
+    current_index: { type: Number, default: 0 },
+    revision: { type: Number, default: 0 },
     is_playing: {
       type: Boolean,
       default: false,
@@ -46,11 +46,7 @@ const playbackStateSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
-export const PlaybackState = mongoose.model(
-  'PlaybackState',
-  playbackStateSchema,
-  'playback_states'
-);
+export const PlaybackState = mongoose.model('PlaybackState', playbackStateSchema, 'playback_states');

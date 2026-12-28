@@ -24,7 +24,7 @@ const likedTrackSchema = new mongoose.Schema(
     versionKey: false,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
-  }
+  },
 );
 
 // Ràng buộc duy nhất: Một user chỉ like 1 track 1 lần

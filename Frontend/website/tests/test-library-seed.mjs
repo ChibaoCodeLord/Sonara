@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestLibrary, testLibraryEmail } from '../src/utils/testLibrary.js';
-import { useAppStore } from '../src/store/useAppStore.js';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
+import { useAppStore } from '../src/context/useAppStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
 import { emptyLibrary } from '../src/utils/localLibrary.js';
 
 const tracks = Array.from({ length: 80 }, (_, i) => ({ id: `catalog_${i}`, title: `Bài ${i}`, artist: ['Hòa Minzy', 'Ngọt', 'Binz', 'Acoustic Artist'][i % 4],

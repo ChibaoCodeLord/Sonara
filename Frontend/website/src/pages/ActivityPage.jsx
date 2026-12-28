@@ -2,7 +2,7 @@ import React from 'react';
 import { Clock, Disc3, Sparkles, Flame } from 'lucide-react';
 import { PageHeading } from '../components/ui/Screen';
 import { ListeningCalendar } from '../components/ui/ListeningCalendar';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { useCatalog } from '../hooks/useCatalog';
 
 const dayBars = [
