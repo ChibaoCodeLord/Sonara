@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ThemePicker } from '../components/ui/ThemeControl';
 import { Link, useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -9,6 +9,8 @@ import { useAppStore } from '../store/useAppStore';
 import { PageHeading, EmptyState, SectionHeading } from '../components/ui/Screen';
 import { StatusNotice } from '../components/ui/DesignPrimitives';
 import { apiRequest } from '../utils/apiClient';
+import { useDataMode } from '../utils/dataMode';
+import { fetchPlansApi, fetchBillingHistoryApi } from '../services/coreApi';
 
 const plans = [
   { id: 'free', name: 'Miễn phí', price: 0, label: 'Nghe nhạc cơ bản mỗi ngày', features: ['Nghe toàn bộ catalog công khai', 'Tạo và chia sẻ playlist', 'Hum to Search 15 lượt / ngày'] },
@@ -47,6 +49,16 @@ export function SettingsPage() {
   const app = useAppStore();
   const profile = app.profile;
   const currentPlan = plans.find(item => item.id === app.demoPlan) || plans[0];
+  const { mode: dataMode, isFullApi, setMode: setDataMode } = useDataMode();
+  const [billingRows, setBillingRows] = useState([]);
+
+  useEffect(() => {
+    if (!isFullApi || tab !== 'billing' || !app.session || app.session.demo) {
+      setBillingRows([]);
+      return;
+    }
+    fetchBillingHistoryApi().then(setBillingRows).catch(() => setBillingRows([]));
+  }, [isFullApi, tab, app.session?.id, app.session?.demo]);
 
   const tabs = [
     { id: 'account', name: 'Tài khoản', icon: User },
@@ -92,6 +104,25 @@ export function SettingsPage() {
                   <option value="vi">Tiếng Việt</option>
                 </select>
               </label>
+              <div className="p-4 rounded-[10px] border border-sonara-border bg-sonara-elevated space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[14px] font-semibold">Chế độ dữ liệu Frontend</h4>
+                  <span className={`font-mono text-[11px] px-2 py-0.5 rounded-[6px] border ${isFullApi ? 'border-sonara-success text-sonara-success' : 'border-sonara-border text-sonara-secondary'}`}>
+                    {dataMode}
+                  </span>
+                </div>
+                <p className="text-[12px] text-sonara-secondary">
+                  <code>half-mock</code> (mặc định): giữ nguyên lưu localStorage. <code>full-api</code>: đồng bộ toàn bộ Thư viện, Playlist, Lượt nghe, BXH, Tìm kiếm & Thanh toán với Backend MongoDB.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="ui-chip" aria-pressed={dataMode === 'half-mock'} onClick={() => setDataMode('half-mock')}>
+                    half-mock (Mặc định)
+                  </button>
+                  <button type="button" className="ui-chip" aria-pressed={dataMode === 'full-api'} onClick={() => { setDataMode('full-api'); app.syncFullApiData(); }}>
+                    full-api (Kết nối BE thật)
+                  </button>
+                </div>
+              </div>
               {app.session ? (
                 <button type="button" className="ui-menu-item text-sonara-error" onClick={() => app.openDialog('logout')}><LogOut />Đăng xuất</button>
               ) : (
@@ -170,6 +201,29 @@ export function SettingsPage() {
               <div className="ui-actions">
                 <Link className="ui-button" to="/premium">Đổi hoặc nâng cấp gói</Link>
               </div>
+              {isFullApi && (
+                <div className="pt-4 space-y-2">
+                  <h4 className="text-[14px] font-semibold">Lịch sử thanh toán (API thật)</h4>
+                  {billingRows.length ? (
+                    <div className="divide-y divide-sonara-border rounded-[10px] border border-sonara-border overflow-hidden">
+                      {billingRows.map(tx => (
+                        <div key={tx.id} className="p-3 flex items-center justify-between gap-3 text-[13px] bg-sonara-elevated/40">
+                          <div>
+                            <p className="font-semibold">{tx.plan_code?.toUpperCase()} · <span className="font-mono text-[12px]">{tx.reference}</span></p>
+                            <p className="text-[12px] text-sonara-secondary">{tx.method?.toUpperCase()} · {tx.created_at ? new Date(tx.created_at).toLocaleString('vi-VN') : ''}</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-mono font-semibold">{money(Number(tx.amount_vnd || 0))}</p>
+                            <span className={`text-[11px] font-mono ${tx.status === 'PAID' ? 'text-sonara-success' : 'text-sonara-error'}`}>{tx.status}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[12px] text-sonara-secondary">Chưa có giao dịch nào được ghi nhận trên tài khoản này.</p>
+                  )}
+                </div>
+              )}
             </>
           )}
         </section>
@@ -187,12 +241,41 @@ export function SettingsPage() {
 }
 
 export function PremiumPage() {
+  const { isFullApi } = useDataMode();
+  const [remotePlans, setRemotePlans] = useState(null);
+
+  useEffect(() => {
+    if (!isFullApi) {
+      setRemotePlans(null);
+      return;
+    }
+    fetchPlansApi()
+      .then(rows => {
+        if (!rows.length) return;
+        const mapped = [
+          plans[0],
+          ...rows.map(r => ({
+            id: r.code,
+            name: r.name || r.code,
+            price: Number(r.price_vnd || 0),
+            label: r.description || 'Gói đăng ký Sonara',
+            features: Array.isArray(r.features) && r.features.length ? r.features : ['Âm thanh chất lượng cao', 'Không quảng cáo', 'Hum to Search không giới hạn'],
+            featured: r.code === 'individual',
+          })),
+        ];
+        setRemotePlans(mapped);
+      })
+      .catch(() => setRemotePlans(null));
+  }, [isFullApi]);
+
+  const activePlans = remotePlans || plans;
+
   return (
     <div className="ui-page max-w-[1320px] mx-auto">
-      <PageHeading eyebrow="SONARA PREMIUM" title="Chọn gói nghe nhạc phù hợp" description="Âm thanh Lossless, không quảng cáo và Hum to Search không giới hạn." />
+      <PageHeading eyebrow={isFullApi && remotePlans ? 'SONARA PREMIUM · LIVE API' : 'SONARA PREMIUM'} title="Chọn gói nghe nhạc phù hợp" description="Âm thanh Lossless, không quảng cáo và Hum to Search không giới hạn." />
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {plans.map(plan => (
+        {activePlans.map(plan => (
           <article key={plan.id} className={`ui-panel flex flex-col ${plan.featured ? 'border-[#E5383B]' : ''}`}>
             <div className="flex items-center justify-between gap-2 mb-3">
               <h2 className="text-[18px] font-bold">{plan.name}</h2>

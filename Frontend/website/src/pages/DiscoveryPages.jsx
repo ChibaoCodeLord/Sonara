@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Play, Heart, MoreHorizontal, Bell, Disc3, Mic, Info } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
@@ -13,6 +13,8 @@ import { formatTime } from '../utils/formatters';
 import { useRemoteCatalogStore } from '../store/useRemoteCatalogStore';
 import { playableTrack, playbackLabel, sourceLabels } from '../utils/catalogEntities';
 import { viGenres, viDemoTracks, formatVnNumber } from '../data/viSeedData';
+import { useDataMode } from '../utils/dataMode';
+import { fetchGenreChartApi, fetchPlaybackHistoryApi, fetchNotificationsApi } from '../services/coreApi';
 
 export function AlbumPage() {
   const { tracks, albums } = useCatalogEntities();
@@ -198,10 +200,22 @@ export function CategoryPage() {
   const category = viGenres.find(c => c.id === id);
   const play = usePlayerStore(s => s.playSong);
   const playlists = useAppStore(s => s.playlists);
+  const { isFullApi } = useDataMode();
+  const [genreTracks, setGenreTracks] = useState(null);
+
+  useEffect(() => {
+    if (!isFullApi || !category?.id) {
+      setGenreTracks(null);
+      return;
+    }
+    fetchGenreChartApi(category.id, 30)
+      .then(data => setGenreTracks(data?.tracks || []))
+      .catch(() => setGenreTracks(null));
+  }, [isFullApi, category?.id]);
 
   if (!category) return <NotFound title="Không tìm thấy thể loại" />;
   const songs = tracks.filter(t => category.terms.some(term => t.genre?.toLowerCase().includes(term.toLowerCase())));
-  const displaySongs = songs.length ? songs : tracks.slice(0, 10);
+  const displaySongs = (isFullApi && genreTracks?.length) ? genreTracks : (songs.length ? songs : tracks.slice(0, 10));
 
   return (
     <div className="ui-page max-w-[1320px] mx-auto">
@@ -275,11 +289,26 @@ export function CollectionPage() {
 export function HistoryPage() {
   const tracks = useCatalog();
   const history = useAppStore(s => s.history);
+  const session = useAppStore(s => s.session);
   const clear = useAppStore(s => s.clearHistory);
   const play = usePlayerStore(s => s.playSong);
+  const { isFullApi } = useDataMode();
   const [confirm, setConfirm] = useState(false);
+  const [remoteEntries, setRemoteEntries] = useState(null);
 
-  const entries = history.map(h => tracks.find(t => t.id === h.songId)).filter(Boolean);
+  useEffect(() => {
+    if (!isFullApi || !session || session.demo) {
+      setRemoteEntries(null);
+      return;
+    }
+    fetchPlaybackHistoryApi(50)
+      .then(rows => setRemoteEntries(rows.map(r => r.track).filter(Boolean)))
+      .catch(() => setRemoteEntries(null));
+  }, [isFullApi, session?.id, session?.demo]);
+
+  const entries = (isFullApi && remoteEntries?.length)
+    ? remoteEntries
+    : history.map(h => tracks.find(t => t.id === h.songId)).filter(Boolean);
 
   return (
     <div className="ui-page max-w-[1320px] mx-auto">
@@ -312,7 +341,16 @@ export function HistoryPage() {
 
 export function NotificationsPage() {
   const items = useAppStore(s => s.notifications);
+  const session = useAppStore(s => s.session);
   const mark = useAppStore(s => s.markRead);
+  const { isFullApi } = useDataMode();
+
+  useEffect(() => {
+    if (!isFullApi || !session || session.demo) return;
+    fetchNotificationsApi()
+      .then(list => useAppStore.setState({ notifications: list }))
+      .catch(() => {});
+  }, [isFullApi, session?.id, session?.demo]);
   const today = items.filter(i => i.group === 'today');
   const week = items.filter(i => i.group !== 'today');
 

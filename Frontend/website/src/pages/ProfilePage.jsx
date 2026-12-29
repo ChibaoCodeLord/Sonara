@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sliders, User, Settings, Headphones, Heart, Mic, Pencil, Radio, Flame, Mic2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { PageHeading, SectionHeading } from '../components/ui/Screen';
 import { ListeningCalendar } from '../components/ui/ListeningCalendar';
+import { useDataMode } from '../utils/dataMode';
+import { fetchUserStatsApi } from '../services/coreApi';
 
 export function ProfilePage() {
   const app = useAppStore();
@@ -13,7 +15,17 @@ export function ProfilePage() {
   const toggleSpatial = usePlayerStore(s => s.toggleSpatial3D);
   const toggleKaraoke = usePlayerStore(s => s.toggleKaraokeMode);
   const likes = usePlayerStore(s => s.likedSongIds);
+  const { isFullApi } = useDataMode();
   const [sensitivity, setSensitivity] = useState(1);
+  const [apiStats, setApiStats] = useState(null);
+
+  useEffect(() => {
+    if (!isFullApi || !app.session || app.session.demo) {
+      setApiStats(null);
+      return;
+    }
+    fetchUserStatsApi().then(setApiStats).catch(() => setApiStats(null));
+  }, [isFullApi, app.session?.id, app.session?.demo]);
 
   return (
     <div className="ui-page max-w-5xl mx-auto">
@@ -45,11 +57,12 @@ export function ProfilePage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { count: app.history.length, label: 'Bài nghe gần đây', icon: Headphones },
+          { count: isFullApi && apiStats ? apiStats.completedListens : app.history.length, label: isFullApi && apiStats ? 'Lượt nghe hoàn tất (DB)' : 'Bài nghe gần đây', icon: Headphones },
           { count: likes.length, label: 'Bài hát yêu thích', icon: Heart },
-          { count: app.playlists.filter(item => item.owned).length, label: 'Playlist của bạn', icon: Radio },
+          { count: isFullApi && apiStats ? apiStats.playlistsCount : app.playlists.filter(item => item.owned).length, label: 'Playlist của bạn', icon: Radio },
+          { count: isFullApi && apiStats ? `${Number(apiStats.listeningHours || 0).toFixed(1)}h` : `${app.humHistory.length}`, label: isFullApi && apiStats ? 'Tổng giờ nghe (DB)' : 'Lượt Hum Search', icon: Mic },
         ].map(item => (
           <div className="ui-panel text-center p-4" key={item.label}>
             <item.icon size={18} className="text-[#E5383B] mx-auto mb-2" />

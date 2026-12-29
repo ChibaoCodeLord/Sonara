@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowUp, ArrowDown, Minus, Play } from 'lucide-react';
 import { useCatalog } from '../hooks/useCatalog';
 import { usePlayerStore } from '../store/usePlayerStore';
@@ -7,6 +7,8 @@ import { PageHeading, EmptyState } from '../components/ui/Screen';
 import { CatalogState } from '../components/ui/CatalogState';
 import { playableTrack } from '../utils/catalogEntities';
 import { viDemoTracks } from '../data/viSeedData';
+import { useDataMode } from '../utils/dataMode';
+import { fetchChartApi } from '../services/coreApi';
 
 const chartTabs = [
   { id: 'vn', label: 'Việt Nam' },
@@ -20,7 +22,31 @@ export function ChartsPage() {
   const catalog = useCatalog();
   const playSong = usePlayerStore(s => s.playSong);
   const setQueue = usePlayerStore(s => s.setQueue);
+  const { isFullApi } = useDataMode();
   const [tab, setTab] = useState('vn');
+  const [timeframe, setTimeframe] = useState('week');
+  const [apiRows, setApiRows] = useState(null);
+  const [loadingApi, setLoadingApi] = useState(false);
+
+  useEffect(() => {
+    if (!isFullApi) {
+      setApiRows(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingApi(true);
+    fetchChartApi(tab, timeframe)
+      .then(data => {
+        if (!cancelled) setApiRows(data?.tracks || []);
+      })
+      .catch(() => {
+        if (!cancelled) setApiRows([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingApi(false);
+      });
+    return () => { cancelled = true; };
+  }, [isFullApi, tab, timeframe]);
 
   const playable = React.useMemo(() => {
     const list = catalog.filter(playableTrack);
@@ -28,6 +54,15 @@ export function ChartsPage() {
   }, [catalog]);
 
   const rows = React.useMemo(() => {
+    if (isFullApi && Array.isArray(apiRows) && apiRows.length > 0) {
+      return apiRows.slice(0, 50).map((track, i) => ({
+        track,
+        rank: String(track.rank || i + 1).padStart(2, '0'),
+        trend: i < 3 ? 'up' : 'same',
+        delta: i < 3 ? '+1' : '0',
+        plays: Number(track.completed_listens ?? track.plays ?? 0),
+      }));
+    }
     let base = playable;
     if (tab === 'vn') {
       const vn = playable.filter(t => t.region === 'VN');
@@ -42,7 +77,7 @@ export function ChartsPage() {
       const plays = track.plays || Math.max(42100, 1482093 - i * 26410 + (i % 3) * 1873);
       return { track, rank: String(i + 1).padStart(2, '0'), trend, delta, plays };
     });
-  }, [playable, tab]);
+  }, [isFullApi, apiRows, playable, tab]);
 
   const top5 = rows.slice(0, 5);
 
@@ -61,12 +96,23 @@ export function ChartsPage() {
       <CatalogState />
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {chartTabs.map(item => (
-          <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)} className="ui-chip">
-            {item.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
+          {chartTabs.map(item => (
+            <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)} className="ui-chip">
+              {item.label}
+            </button>
+          ))}
+        </div>
+        {isFullApi && tab !== 'spotlight' && (
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded-[6px] bg-sonara-elevated border border-sonara-border text-sonara-success">
+              {loadingApi ? 'Đang tải API…' : `LIVE API · ${apiRows?.length || 0} bài`}
+            </span>
+            <button type="button" aria-pressed={timeframe === 'week'} onClick={() => setTimeframe('week')} className="ui-chip text-[12px]">Tuần</button>
+            <button type="button" aria-pressed={timeframe === 'month'} onClick={() => setTimeframe('month')} className="ui-chip text-[12px]">Tháng</button>
+          </div>
+        )}
       </div>
 
       {/* Mini Weekly Trend Chart for Top 5 */}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { Search, X, Mic, Clock, Play } from 'lucide-react';
 import { usePlayerStore } from '../store/usePlayerStore';
@@ -11,6 +11,9 @@ import { CatalogState } from '../components/ui/CatalogState';
 import { ContentCard } from '../components/ui/Screen';
 import { CategoryCard } from '../components/ui/CategoryCard';
 import { playableTrack } from '../utils/catalogEntities';
+import { useDataMode } from '../utils/dataMode';
+import { apiRequest } from '../utils/apiClient';
+import { fetchSearchSuggestionsApi, fetchSearchHistoryApi } from '../services/coreApi';
 
 const normalize = value =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
@@ -33,12 +36,40 @@ function SearchPageContent({ initialQuery }) {
   const removeSearchHistory = useAppStore(s => s.removeSearchHistory);
   const clearSearchHistory = useAppStore(s => s.clearSearchHistory);
 
+  const { isFullApi } = useDataMode();
+  const session = useAppStore(s => s.session);
   const [query, setDraftQuery] = useState(initialQuery);
   const [activeFilter, setActiveFilter] = useState('all');
+  const [remoteSuggestions, setRemoteSuggestions] = useState([]);
+
+  useEffect(() => {
+    if (!isFullApi || !session || session.demo) return;
+    fetchSearchHistoryApi()
+      .then(items => { if (items.length) useAppStore.setState({ searchHistory: items }); })
+      .catch(() => {});
+  }, [isFullApi, session?.id, session?.demo]);
+
+  useEffect(() => {
+    if (!isFullApi || !query.trim() || initialQuery) {
+      setRemoteSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetchSearchSuggestionsApi(query)
+        .then(items => setRemoteSuggestions(items.slice(0, 6)))
+        .catch(() => setRemoteSuggestions([]));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [isFullApi, query, initialQuery]);
 
   const commitQuery = value => {
     setDraftQuery(value);
-    if (value.trim()) addSearchHistory(value.trim());
+    if (value.trim()) {
+      addSearchHistory(value.trim());
+      if (isFullApi) {
+        apiRequest(`/search?q=${encodeURIComponent(value.trim())}`).catch(() => {});
+      }
+    }
     setSearchParams(value ? { q: value } : {}, { replace: true });
   };
 
@@ -65,7 +96,7 @@ function SearchPageContent({ initialQuery }) {
   const labels = { all: 'Tất cả', songs: 'Bài hát', artists: 'Nghệ sĩ', albums: 'Album', playlists: 'Playlist', podcasts: 'Podcast' };
 
   const liveSuggestions = query.trim() && !initialQuery
-    ? filteredSongs.slice(0, 4).map(s => s.title)
+    ? (isFullApi && remoteSuggestions.length ? remoteSuggestions : filteredSongs.slice(0, 4).map(s => s.title))
     : [];
 
   return (
