@@ -148,6 +148,10 @@ def main():
             if origin and urlparse(origin).netloc not in allowed_origins:
                 return self.send({'error':'Origin không hợp lệ'},403)
             path=urlparse(self.path).path
+            lab_prepare=path=='/api/lab-prepare'
+            if lab_prepare:
+                if os.environ.get('QBH_LAB_INSTANCE')!='1':return self.send({'error':'Cần engine riêng cho Workbench.'},409)
+                path='/api/model'
             if path=='/api/shutdown':
                 self.send({'ok':True});threading.Thread(target=self.server.shutdown,daemon=True).start();return
             if path not in {'/api/search','/api/add-song','/api/self-test','/api/reindex','/api/embed-files','/api/remove-songs','/api/feedback','/api/model','/api/corpus'}:
@@ -162,21 +166,31 @@ def main():
                     payload=json.loads(data) if data else {}
                     corpus_source=payload.get('corpus_source') if isinstance(payload,dict) else None
                     bg=bool(payload.get('background',True)) if isinstance(payload,dict) else True
-                    engine.switch_corpus(corpus_source,background=bg)
-                    return self.send(state())
+                    if not lock.acquire(blocking=False):return self.send({'error':'Engine đang bận'},409)
+                    try:
+                        engine.switch_corpus(corpus_source,background=bg)
+                        return self.send(state())
+                    finally:lock.release()
                 if path=='/api/embed-files':
                     payload=json.loads(data) if data else {}
                     corpus_source=payload.get('corpus_source') if isinstance(payload,dict) else None
                     filenames=payload.get('filenames') if isinstance(payload,dict) and isinstance(payload.get('filenames'),list) else []
                     bg=bool(payload.get('background',True)) if isinstance(payload,dict) else True
                     if bg:
-                        status=engine.start_background_upsert(filenames,corpus_source=corpus_source)
-                        return self.send({'indexing':status,'corpus_source':engine.corpus_source})
+                        if not lock.acquire(blocking=False):return self.send({'error':'Engine đang bận'},409)
+                        try:
+                            status=engine.start_background_upsert(filenames,corpus_source=corpus_source)
+                            return self.send({'indexing':status,'corpus_source':engine.corpus_source})
+                        finally:lock.release()
                     acquired=lock.acquire(timeout=10.0)
                     if not acquired:return self.send({'error':'Đang xử lý một yêu cầu khác'},409)
                     try:
-                        songs=engine.upsert_files(filenames,corpus_source=corpus_source)
-                        return self.send({'songs':songs,'indexing':engine.indexing_status,'corpus_source':engine.corpus_source})
+                        if engine.indexing_status.get('active') or (engine._bg_thread and engine._bg_thread.is_alive()):
+                            return self.send({'error':'Index đang bận'},409)
+                        indexed_files=[]
+                        engine.upsert_files(filenames,corpus_source=corpus_source,indexed_files=indexed_files)
+                        live_names={song['path'].name for song in engine.songs.values()}
+                        return self.send({'indexed_files':sorted(set(indexed_files).intersection(filenames,live_names)),'checkpoint':engine.checkpoint.name,'indexing':engine.indexing_status,'corpus_source':engine.corpus_source})
                     finally:lock.release()
                 if path=='/api/remove-songs':
                     payload=json.loads(data) if data else {}
@@ -206,7 +220,15 @@ def main():
                             engine._rebuild_cancel.set()
                             replacement=DemoEngine(models[name],args.device,next_mode,engine.stem_root,args.feedback_dir,corpus_source=next_corpus,defer_rebuild=bg)
                             engine=replacement
+                        elif lab_prepare and payload.get('refresh_index') and not engine.indexing_status.get('active'):
+                            engine.start_background_rebuild(next_corpus,force=True)
                         return self.send(state())
+                    if path in {'/api/search','/api/self-test'}:
+                        expected=self.headers.get('X-Expected-Checkpoint')
+                        corpus=self.headers.get('X-Expected-Corpus')
+                        revision=self.headers.get('X-Expected-Index')
+                        if (engine._bg_thread and engine._bg_thread.is_alive()) or engine.indexing_status.get('error') or (revision and revision!=engine.info.get('index_revision')) or engine.indexing_status.get('active') or (expected and expected!=engine.checkpoint.name) or (corpus and corpus!=engine.corpus_source):
+                            return self.send({'error':'Engine chưa sẵn sàng với model và kho đã chọn.'},409)
                     if path=='/api/search':
                         try:options=json.loads(self.headers.get('X-Query-Options','null'))
                         except json.JSONDecodeError as error:raise ValueError('X-Query-Options phải là JSON') from error
@@ -217,7 +239,8 @@ def main():
                                 raise ValueError('Top K phải là số nguyên dương')
                             cascade_k=int(raw_k)
                             if cascade_k<1:raise ValueError('Top K phải là số nguyên dương')
-                        return self.send(engine.search_bytes(data,self.headers.get('X-Search-Mode'),options,cascade_k))
+                        result=engine.search_bytes(data,self.headers.get('X-Search-Mode'),options,cascade_k)
+                        return self.send({**result,'checkpoint':engine.checkpoint.name})
                     if path=='/api/feedback':
                         try:payload=json.loads(data)
                         except (json.JSONDecodeError,UnicodeDecodeError) as error:raise ValueError('Phản hồi phải là JSON') from error

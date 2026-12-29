@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Track, Artist, TrackArtist, HumSystemConfig, AdminAuditLog } from '../../models/index.js';
@@ -113,28 +114,58 @@ export async function getIndexingStatus() {
   };
 }
 
-async function triggerEmbedFiles(corpusSource, filenames = []) {
-  if (Array.isArray(filenames) && filenames.length > 0) {
-    const res = await qbhFetch(
-      '/api/embed-files',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ corpus_source: corpusSource, filenames, background: true }),
-      },
-      8000,
-    );
-    if (res.ok || res.status !== 404) return res;
-  }
-  return qbhFetch(
-    '/api/corpus',
+export async function triggerEmbedFiles(corpusSource, filenames) {
+  const operation = randomUUID();
+  const scope = {
+    source_key: corpusSource === 'demo_library' ? /^demo_library:/ : { $not: /^demo_library:/ },
+    qbh_source_file: { $in: filenames },
+    hum_index_opt_in: true,
+  };
+  await Track.updateMany(scope, {
+    $set: {
+      qbh_index_job: operation,
+      qbh_index_status: 'pending',
+      qbh_indexed: false,
+      qbh_indexed_at: null,
+      qbh_model_code: '',
+    },
+  });
+  const response = await qbhFetch(
+    '/api/embed-files',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ corpus_source: corpusSource, background: true }),
+      body: JSON.stringify({ corpus_source: corpusSource, filenames, background: false }),
     },
-    8000,
+    30 * 60 * 1000,
   );
+  const result = response.data;
+  const complete =
+    response.ok &&
+    result?.corpus_source === corpusSource &&
+    result.checkpoint &&
+    result.indexing?.phase === 'done' &&
+    !result.indexing.active &&
+    Array.isArray(result.indexed_files);
+  const accepted = new Set(complete ? result.indexed_files : []);
+  const indexed = filenames.filter((name) => accepted.has(name));
+  const failed = filenames.filter((name) => !accepted.has(name));
+  const current = { ...scope, qbh_index_job: operation };
+  if (indexed.length)
+    await Track.updateMany(
+      { ...current, qbh_source_file: { $in: indexed } },
+      {
+        $set: {
+          qbh_index_status: 'ready',
+          qbh_indexed: true,
+          qbh_indexed_at: new Date(),
+          qbh_model_code: result.checkpoint,
+        },
+      },
+    );
+  if (failed.length)
+    await Track.updateMany({ ...current, qbh_source_file: { $in: failed } }, { $set: { qbh_index_status: 'failed' } });
+  return { ok: Boolean(complete && !failed.length), indexed, failed };
 }
 
 async function triggerRemoveSongs(corpusSource, { catalog_track_ids = [], filenames = [] } = {}) {
@@ -271,7 +302,7 @@ export async function getLibraryPool(query = {}) {
     const [files, syncedTracks, engineState] = await Promise.all([
       listDemoLibraryFiles(),
       Track.find({ deleted_at: null, qbh_source_file: { $ne: '' }, source_key: /^demo_library:/ })
-        .select('title genre qbh_source_file qbh_indexed qbh_model_code qbh_indexed_at')
+        .select('title genre qbh_source_file qbh_indexed qbh_index_status qbh_model_code qbh_indexed_at')
         .lean(),
       qbhFetch('/api/state', {}, 2500),
     ]);
@@ -289,7 +320,9 @@ export async function getLibraryPool(query = {}) {
       const seq = idx + 1;
       const dbTrack = byFilename.get(f.filename);
       const engineSong = f.in_unindexed_dir ? null : engineSongs.get(f.title.toLowerCase());
-      const isIndexed = !f.in_unindexed_dir && Boolean(dbTrack?.qbh_indexed || engineSong);
+      const isIndexed =
+        !f.in_unindexed_dir &&
+        Boolean(dbTrack?.qbh_index_status ? dbTrack.qbh_indexed : dbTrack?.qbh_indexed || engineSong);
       if (isIndexed) indexedTotal++;
       else if (firstUnindexedSeq === null) firstUnindexedSeq = seq;
 
@@ -306,6 +339,7 @@ export async function getLibraryPool(query = {}) {
         size_bytes: f.size_bytes,
         duration_ms: engineSong ? Math.round((engineSong.duration || 0) * 1000) : 0,
         has_audio: true,
+        qbh_index_status: dbTrack?.qbh_index_status || (isIndexed ? 'ready' : 'idle'),
         qbh_indexed: isIndexed,
         in_catalog: Boolean(dbTrack),
         qbh_model_code: dbTrack?.qbh_model_code || (engineSong ? engineState.data?.model?.checkpoint || '' : ''),
@@ -337,7 +371,7 @@ export async function getLibraryPool(query = {}) {
   const allTracks = await Track.find({ deleted_at: null })
     .sort({ _id: 1 })
     .select(
-      'title artist genre catalog_source catalog_metadata duration_ms qbh_indexed qbh_indexed_at qbh_model_code audio_url preview_url cover_url review_status status',
+      'title artist genre catalog_source catalog_metadata duration_ms qbh_indexed qbh_index_status qbh_indexed_at qbh_model_code audio_url preview_url cover_url review_status status',
     )
     .lean();
 
@@ -371,6 +405,7 @@ export async function getLibraryPool(query = {}) {
       has_audio: Boolean(resolvedAudioUrl),
       audio_url: resolvedAudioUrl,
       qbh_indexed: isIndexed,
+      qbh_index_status: t.qbh_index_status || (isIndexed ? 'ready' : 'idle'),
       qbh_model_code: t.qbh_model_code || '',
       qbh_indexed_at: t.qbh_indexed_at || null,
       review_status: t.review_status || 'PUBLISHED',
@@ -526,12 +561,22 @@ async function removeCatalogTracksAudio(tracksOrIds) {
   await writeCatalogManifest(manifest);
 }
 
+export async function purgeCatalogTrackFromHumIndex(trackOrId) {
+  try {
+    const id = String(trackOrId && typeof trackOrId === 'object' && '_id' in trackOrId ? trackOrId._id : trackOrId);
+    if (!id) return;
+    await removeCatalogTracksAudio([trackOrId]);
+    await triggerRemoveSongs('catalog', { catalog_track_ids: [id] });
+  } catch {
+    // Non-fatal: DB status is authoritative and searchHum already filters publicTracks()
+  }
+}
+
 export async function indexBatch(actor, body = {}) {
   const { config } = await ensureQbhSetup();
   const source = choice(body.source || 'catalog', 'source', ['catalog', 'demo_library']);
   const mode = choice(body.mode || 'batch', 'mode', ['selected', 'batch', 'range', 'unindex']);
   const modelCode = config.active_model_code || BUILTIN_MODEL_SPECS[0].code;
-  const now = new Date();
 
   if (source === 'demo_library') {
     const files = await listDemoLibraryFiles();
@@ -583,7 +628,15 @@ export async function indexBatch(actor, body = {}) {
       }
       await Track.updateMany(
         { source_key: /^demo_library:/, qbh_source_file: { $in: targetNames } },
-        { $set: { qbh_indexed: false, qbh_indexed_at: null, qbh_model_code: '' } },
+        {
+          $set: {
+            qbh_index_job: '',
+            qbh_index_status: 'idle',
+            qbh_indexed: false,
+            qbh_indexed_at: null,
+            qbh_model_code: '',
+          },
+        },
       );
       const py = await triggerRemoveSongs('demo_library', { filenames: targetNames });
       await AdminAuditLog.create({
@@ -620,10 +673,7 @@ export async function indexBatch(actor, body = {}) {
       const exists = syncedMap.get(item.filename);
       const audioUrl = `/api/v1/hum/demo-audio/${encodeURIComponent(item.filename)}`;
       if (exists) {
-        await Track.updateOne(
-          { _id: exists._id },
-          { $set: { qbh_indexed: true, qbh_indexed_at: now, qbh_model_code: modelCode, hum_index_opt_in: true } },
-        );
+        await Track.updateOne({ _id: exists._id }, { $set: { hum_index_opt_in: true } });
       } else {
         const artistName = item.title.includes(' - ') ? item.title.split(' - ')[0].trim() : 'Sonara Demo Library';
         const trackTitle = item.title.includes(' - ')
@@ -642,9 +692,7 @@ export async function indexBatch(actor, body = {}) {
           moderation_status: 'PUBLISHED',
           review_status: 'PUBLISHED',
           hum_index_opt_in: true,
-          qbh_indexed: true,
-          qbh_indexed_at: now,
-          qbh_model_code: modelCode,
+          qbh_indexed: false,
           qbh_source_file: item.filename,
         });
         await TrackArtist.updateOne(
@@ -678,7 +726,8 @@ export async function indexBatch(actor, body = {}) {
     const poolAfter = await getLibraryPool({ source: 'demo_library', limit: 10 });
     return {
       source: 'demo_library',
-      indexed_now: targets.length,
+      indexed_now: py.indexed.length,
+      failed_count: py.failed.length,
       imported_to_catalog: importedCount,
       seq_range: [targets[0].seq, targets[targets.length - 1].seq],
       next_unindexed_seq: poolAfter.summary.next_unindexed_seq,
@@ -736,9 +785,7 @@ export async function indexBatch(actor, body = {}) {
           { _id: id },
           {
             $set: {
-              qbh_indexed: true,
-              qbh_indexed_at: now,
-              qbh_model_code: modelCode,
+              qbh_indexed: false,
               qbh_source_file: downloadStats.verifiedFilenames[i] || `${String(id)}.mp3`,
               hum_index_opt_in: true,
             },
@@ -753,7 +800,16 @@ export async function indexBatch(actor, body = {}) {
     await removeCatalogTracksAudio(targetTracks);
     await Track.updateMany(
       { _id: { $in: removeIds } },
-      { $set: { qbh_indexed: false, qbh_indexed_at: null, qbh_model_code: '', qbh_source_file: '' } },
+      {
+        $set: {
+          qbh_index_job: '',
+          qbh_index_status: 'idle',
+          qbh_indexed: false,
+          qbh_indexed_at: null,
+          qbh_model_code: '',
+          qbh_source_file: '',
+        },
+      },
     );
     py = await triggerRemoveSongs('catalog', { catalog_track_ids: removeIds.map(String) });
   }
@@ -781,11 +837,14 @@ export async function indexBatch(actor, body = {}) {
     source: 'catalog',
     unindexed: !nextFlag,
     removed_now: nextFlag ? 0 : affectedIds.length,
-    indexed_now: affectedIds.length,
+    indexed_now: nextFlag ? py.indexed.length : 0,
     downloaded_now: downloadStats.downloadedCount,
     reused_cached: downloadStats.reusedCount,
-    failed_count: downloadStats.failed.length,
-    failed: downloadStats.failed.slice(0, 10),
+    failed_count: downloadStats.failed.length + (py.failed?.length || 0),
+    failed: [
+      ...downloadStats.failed,
+      ...(py.failed || []).map((filename) => ({ filename, reason: 'Engine chưa xác nhận embedding' })),
+    ].slice(0, 10),
     seq_range: seqs.length ? [seqs[0], seqs[seqs.length - 1]] : [],
     next_unindexed_seq: poolAfter.summary.next_unindexed_seq,
     summary: poolAfter.summary,
@@ -795,12 +854,11 @@ export async function indexBatch(actor, body = {}) {
 
 export async function uploadDemoSongs(actor, files = [], body = {}) {
   if (!files?.length) throw new ApiError(400, 'Vui lòng chọn ít nhất 1 tệp audio hợp lệ.');
-  const { config } = await ensureQbhSetup();
+  await ensureQbhSetup();
   const targetCorpus = choice(body.target_corpus || 'demo_library', 'target_corpus', ['catalog', 'demo_library']);
   const customTitle = files.length === 1 ? String(body.title || '').trim() : '';
   const customArtist = String(body.artist || '').trim();
   const customGenre = String(body.genre || '').trim() || 'V-Pop';
-  const now = new Date();
   const created = [];
   const embedFilenames = [];
 
@@ -829,9 +887,7 @@ export async function uploadDemoSongs(actor, files = [], body = {}) {
         moderation_status: 'PUBLISHED',
         review_status: 'PUBLISHED',
         hum_index_opt_in: true,
-        qbh_indexed: true,
-        qbh_indexed_at: now,
-        qbh_model_code: config.active_model_code,
+        qbh_indexed: false,
         qbh_source_file: '',
       });
       const id = String(track._id);
@@ -879,7 +935,13 @@ export async function uploadDemoSongs(actor, files = [], body = {}) {
       target_type: 'qbh_index',
       after: { target_corpus: 'catalog', count: created.length, files: embedFilenames },
     });
-    return { target_corpus: 'catalog', uploaded: created, engine_synced: py.ok };
+    return {
+      target_corpus: 'catalog',
+      uploaded: created,
+      indexed_now: py.indexed.length,
+      failed_count: py.failed.length,
+      engine_synced: py.ok,
+    };
   }
 
   for (const file of files) {
@@ -904,9 +966,7 @@ export async function uploadDemoSongs(actor, files = [], body = {}) {
         moderation_status: 'PUBLISHED',
         review_status: 'PUBLISHED',
         hum_index_opt_in: true,
-        qbh_indexed: true,
-        qbh_indexed_at: now,
-        qbh_model_code: config.active_model_code,
+        qbh_indexed: false,
         qbh_source_file: file.filename,
       });
       await TrackArtist.updateOne(
@@ -928,5 +988,11 @@ export async function uploadDemoSongs(actor, files = [], body = {}) {
     target_type: 'qbh_index',
     after: { target_corpus: 'demo_library', count: created.length, files: created.map((c) => c.filename) },
   });
-  return { target_corpus: 'demo_library', uploaded: created, engine_synced: py.ok };
+  return {
+    target_corpus: 'demo_library',
+    uploaded: created,
+    indexed_now: py.indexed.length,
+    failed_count: py.failed.length,
+    engine_synced: py.ok,
+  };
 }

@@ -64,6 +64,13 @@ export async function mutateUser(actor, id, body, revokeOnly = false) {
     const target = await User.findById(_id).select('+token_version +admin_revision').session(session);
     if (!target) throw new ApiError(404, 'Không tìm thấy người dùng.');
     if (
+      target.role === 'admin' &&
+      liveActor.admin_tier !== 'super_admin' &&
+      !(revokeOnly && String(target._id) === String(actor._id))
+    ) {
+      throw new ApiError(403, 'Chỉ Super Admin mới có quyền khóa hoặc thu hồi phiên của tài khoản quản trị.');
+    }
+    if (
       body.expected_revision !== undefined &&
       integer(body.expected_revision, 'expected_revision', { min: 0, max: Number.MAX_SAFE_INTEGER }) !==
         (target.admin_revision || 0) - (String(target._id) === String(actor._id) ? 1 : 0)
@@ -74,10 +81,11 @@ export async function mutateUser(actor, id, body, revokeOnly = false) {
     if (
       !revokeOnly &&
       target.role === 'admin' &&
+      target.admin_tier === 'super_admin' &&
       status !== 'active' &&
-      (await User.countDocuments({ role: 'admin', status: 'active' }).session(session)) <= 1
+      (await User.countDocuments({ role: 'admin', admin_tier: 'super_admin', status: 'active' }).session(session)) <= 1
     )
-      throw new ApiError(409, 'Phải giữ ít nhất một quản trị viên hoạt động.');
+      throw new ApiError(409, 'Phải giữ ít nhất một Super Admin hoạt động.');
     const before = { status: target.status || 'active', role: target.role || 'user' };
     if (!revokeOnly) target.status = status;
     target.token_version = (target.token_version || 0) + 1;

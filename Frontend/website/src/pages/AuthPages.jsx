@@ -99,33 +99,18 @@ export function AuthPage({ mode = 'login' }) {
     setBusy(true);
     try {
       if (mode === 'signup') {
-        try {
-          await signUpWithApi(name.trim(), email.trim(), password);
-        } catch (err) {
-          if (err.status && err.status !== 500 && err.status !== 502 && err.status !== 503 && err.status !== 404) {
-            throw err;
-          }
-          signInDemo(name.trim(), email.trim(), { onboarding_completed: false });
-        }
+        await signUpWithApi(name.trim(), email.trim(), password);
         setPassword('');
         navigate('/onboarding', { replace: true });
         return;
       }
 
-      let signedInUser = null;
-      try {
-        const res = await signInWithApi(email.trim(), password, needs2fa ? otp.trim() : undefined);
-        if (res?.requires_2fa) {
-          setNeeds2fa(true);
-          return;
-        }
-        signedInUser = res;
-      } catch (err) {
-        if (err.status === 401 || err.status === 403 || err.status === 400 || err.status === 429) {
-          throw err;
-        }
-        signInDemo(email.split('@')[0], email.trim(), { onboarding_completed: true });
+      const res = await signInWithApi(email.trim(), password, needs2fa ? otp.trim() : undefined);
+      if (res?.requires_2fa) {
+        setNeeds2fa(true);
+        return;
       }
+      const signedInUser = res;
 
       if (signedInUser?.role === 'admin') {
         await adminSessionLogin(email.trim(), password, needs2fa ? otp.trim() : undefined);
@@ -142,7 +127,10 @@ export function AuthPage({ mode = 'login' }) {
         navigate(safeNext && !safeNext.startsWith('/admin') ? safeNext : '/', { replace: true });
       }
     } catch (err) {
-      setFormError(err.message || 'Không đăng nhập được. Vui lòng kiểm tra lại thông tin.');
+      const fallbackMsg = mode === 'signup'
+        ? 'Không thể tạo tài khoản lúc này. Vui lòng kiểm tra kết nối máy chủ.'
+        : 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại sau.';
+      setFormError(err?.isApiResponse ? (err.message || fallbackMsg) : fallbackMsg);
     } finally {
       setBusy(false);
     }

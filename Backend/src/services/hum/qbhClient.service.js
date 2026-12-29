@@ -2,7 +2,15 @@ import fs from 'node:fs/promises';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { ENV } from '../../config/env.js';
-import { qbhCacheDir, qbhCatalogDir, qbhCheckpointsDir, qbhLibraryDir, qbhLibraryUnindexedDir } from '../../config/paths.js';
+import {
+  qbhCacheDir,
+  qbhCatalogDir,
+  qbhCheckpointsDir,
+  qbhLibraryDir,
+  qbhLibraryUnindexedDir,
+} from '../../config/paths.js';
+import { Track, HumSystemConfig } from '../../models/index.js';
+import { publicTracks } from '../catalog/catalogPolicy.service.js';
 import { ApiError } from '../../utils/apiError.js';
 
 export const QBH_SERVICE_URL = process.env.QBH_SERVICE_URL || 'http://127.0.0.1:7860';
@@ -47,9 +55,12 @@ export function verifyHumAudioSignature(resourceKey, exp, sig) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export async function qbhFetch(urlPath, options = {}, timeoutMs = 6000) {
+export const labFetch = (urlPath, options, timeoutMs) =>
+  qbhFetch(urlPath, options, timeoutMs, process.env.QBH_LAB_URL || QBH_SERVICE_URL);
+
+export async function qbhFetch(urlPath, options = {}, timeoutMs = 6000, baseUrl = QBH_SERVICE_URL) {
   try {
-    const resp = await fetch(`${QBH_SERVICE_URL}${urlPath}`, {
+    const resp = await fetch(`${baseUrl}${urlPath}`, {
       ...options,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -134,14 +145,14 @@ export async function readDemoLibraryCachedCount(liveSongs) {
   return cached.length;
 }
 
-export async function proxyQbhAudio(subPath, req, res) {
+export async function proxyQbhAudio(subPath, req, res, lab = false) {
   const safePath = String(subPath || '');
   if (!safePath.startsWith('/clip/') && !safePath.startsWith('/query-preview/') && !safePath.startsWith('/audio/')) {
     throw new ApiError(400, 'Đường dẫn audio proxy không hợp lệ.');
   }
   const headers = {};
   if (req?.headers?.range) headers.Range = req.headers.range;
-  const py = await qbhFetch(safePath, { headers }, 15000);
+  const py = await (lab ? labFetch : qbhFetch)(safePath, { headers }, 15000);
   if (!py.ok || !py.response) {
     throw new ApiError(py.status || 502, py.error || 'Không đọc được audio từ QBH engine.');
   }
@@ -166,4 +177,32 @@ export async function resolveDemoAudioFile(filename) {
     if (st && st.isFile()) return full;
   }
   throw new ApiError(404, 'Không tìm thấy tệp audio trong thư viện demo.');
+}
+
+export async function resolvePublicDemoAudioFile(filename) {
+  const clean = path.basename(String(filename || ''));
+  if (!clean || clean.includes('..') || !AUDIO_EXTS.has(path.extname(clean).toLowerCase())) {
+    throw new ApiError(404, 'Không tìm thấy tệp audio công khai.');
+  }
+  const encodedUrl = `/api/v1/hum/demo-audio/${encodeURIComponent(clean)}`;
+  const rawUrl = `/api/v1/hum/demo-audio/${clean}`;
+  const publicFilter = await publicTracks();
+  const hasPublicTrack = await Track.exists({
+    ...publicFilter,
+    $or: [{ audio_url: { $in: [encodedUrl, rawUrl] } }, { qbh_source_file: clean }],
+  });
+  if (hasPublicTrack) {
+    for (const dir of [qbhCatalogDir, qbhLibraryDir]) {
+      const full = path.join(dir, clean);
+      const st = await fs.stat(full).catch(() => null);
+      if (st && st.isFile()) return full;
+    }
+  }
+  const cfg = await HumSystemConfig.findById('default').select('active_corpus').lean();
+  if (cfg?.active_corpus === 'demo_library') {
+    const demoFull = path.join(qbhLibraryDir, clean);
+    const st = await fs.stat(demoFull).catch(() => null);
+    if (st && st.isFile()) return demoFull;
+  }
+  throw new ApiError(404, 'Không tìm thấy tệp audio công khai.');
 }

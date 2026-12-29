@@ -145,37 +145,15 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   useEffect(() => {
     if (activeConfig && !selectedModelCode) {
       setSelectedModelCode(activeConfig.active_model_code || '');
-      setSearchMode(activeConfig.default_search_mode || 'v8_sota');
-    }
-    if (activeConfig?.active_corpus) {
-      setCorpusSource(activeConfig.active_corpus);
+      setSearchMode('v8_sota');
+      setCorpusSource(activeConfig.active_corpus || 'catalog');
+      setLabCascadeK(Number(activeConfig.default_cascade_k) || 0);
+      const options = activeConfig.default_query_options;
+      setTrimSilence(options?.trim_silence ?? true);
+      setBandpass(options?.bandpass ?? true);
+      setNoiseReduction(String(options?.noise_reduction ?? 0.4));
     }
   }, [activeConfig, selectedModelCode]);
-
-  const switchLabCorpus = async (nextCorpus) => {
-    setCorpusSource(nextCorpus);
-    setStatusError(false);
-    setStatusMsg(
-      nextCorpus === 'catalog'
-        ? 'Đang chuyển kho đối chiếu sang Catalog DB MongoDB…'
-        : 'Đang chuyển kho đối chiếu sang Thư viện MP3 Demo…'
-    );
-    try {
-      await api('/admin/hum/corpus', {
-        method: 'POST',
-        body: { corpus_source: nextCorpus },
-      });
-      setStatusMsg(
-        nextCorpus === 'catalog'
-          ? 'Đã chuyển sang tìm trên Catalog DB MongoDB.'
-          : 'Đã chuyển sang tìm trên Thư viện MP3 Demo (257 bài).'
-      );
-      onReloadAll?.();
-    } catch (err) {
-      setStatusError(true);
-      setStatusMsg(err?.message || 'Không đổi được kho bài hát.');
-    }
-  };
 
   useEffect(() => () => {
     if (queryUrl) URL.revokeObjectURL(queryUrl);
@@ -330,7 +308,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
       setLastHeadersMeta({ cascadeK, searchMode, modelCode: selectedModelCode });
       setCorrectSongId('');
       setConfirmWrong(false);
-      setStatusMsg('Đã so khớp xong. Nghe đoạn gợi ý để kiểm tra độ chính xác.');
+      setStatusMsg(res.status === 'matched' ? 'Đã nhận diện được bài hát.' : 'Chưa đủ điểm để nhận diện.');
       onReloadAll?.();
     } catch (err) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
@@ -525,7 +503,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
               <select
                 id={corpusSelectId}
                 value={corpusSource}
-                onChange={e => switchLabCorpus(e.target.value)}
+                onChange={e => setCorpusSource(e.target.value)}
                 disabled={busy || recording}
               >
                 <option value="catalog">
@@ -719,6 +697,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
             )}
 
             {/* Diagnostics & Processed Audio */}
+            {result.status && <p role="status">{result.best_match ? `Đã nhận diện: ${result.best_match.title}` : 'Chưa nhận diện được bài hát'} · Ngưỡng {result.match_threshold}</p>}
             {(result.ranking_diagnostics || result.processed_audio_url) && (
               <details className="ad-hum-details" open>
                 <summary>
@@ -863,14 +842,14 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                 const s2Rank = item.pre_f0_rank;
                 const f0Delta = s2Rank != null ? s2Rank - finalRank : 0;
                 return (
-                  <article key={`${item.song_id}-${finalRank}`} className={`ad-hum-match-card ${finalRank === 1 ? 'is-top1' : ''}`}>
+                  <article key={`${item.song_id}-${finalRank}`} className={`ad-hum-match-card ${finalRank === 1 && result.best_match ? 'is-top1' : ''}`}>
                     <div className="ad-hum-match-rank">{String(finalRank).padStart(2, '0')}</div>
                     <div className="ad-hum-match-main">
                       <div className="ad-hum-match-title-row">
                         <strong>{item.title}</strong>
                         <div className="ad-hum-score-group">
-                          {item.confidence_score !== null && item.confidence_score !== undefined && (
-                            <span className="ad-mono-pill is-confidence">{Number(item.confidence_score).toFixed(1)}%</span>
+                          {Number.isFinite(item.confidence) && (
+                            <span className="ad-mono-pill is-confidence">{item.confidence}/100</span>
                           )}
                           <span className="ad-mono-score" title="Điểm xếp hạng cuối (rank_score)">
                             {Number(item.rank_score ?? item.local_score ?? 0).toFixed(4)}
@@ -1132,7 +1111,7 @@ function AddSongsEmbedModal({ open, defaultCorpus, onClose, onUploaded }) {
     try {
       const res = await uploadWithProgress('/admin/hum/songs/upload', form, setUploadPct);
       notice(
-        `Đã tải lên ${res.uploaded?.length || files.length} bài và bắt đầu chuyển sang embedding${res.engine_synced ? ' trên Python QBH' : ' (đã lưu sẵn, chờ engine online)'}.`
+        `Đã tải lên ${res.uploaded?.length || files.length} bài. Đã xác nhận embedding: ${res.indexed_now ?? 0}; chưa xác nhận: ${res.failed_count ?? 0}.`
       );
       onUploaded?.(targetCorpus, res);
       onClose?.();
@@ -1469,7 +1448,7 @@ function HumBatchIndexing({
           ? ` (tải mới ${res.downloaded_now}, giữ cache ${res.reused_cached || 0}${res.failed_count ? `, lỗi ${res.failed_count}` : ''})`
           : '';
         notice(
-          `${customLabel || 'Đã gửi lệnh embedding'} ${res.indexed_now} bài ${rangeTxt}${dlInfo}. Bài chưa nạp tiếp theo: #${res.next_unindexed_seq}`
+          `${customLabel || 'Đã xác nhận embedding cho'} ${res.indexed_now} bài ${rangeTxt}${dlInfo}. Bài chưa nạp tiếp theo: #${res.next_unindexed_seq}`
         );
       }
       clearSelection();
@@ -1870,7 +1849,7 @@ function HumBatchIndexing({
                       <td>
                         {row.qbh_indexed
                           ? <span className="ad-badge published">Đã lập chỉ mục</span>
-                          : <span className="ad-badge unreleased">Chưa nạp</span>}
+                          : <span className="ad-badge unreleased">{row.qbh_index_status === 'pending' ? 'Đang lập chỉ mục' : row.qbh_index_status === 'failed' ? 'Lập chỉ mục thất bại' : 'Chưa nạp'}</span>}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div className="ad-hum-row-actions">

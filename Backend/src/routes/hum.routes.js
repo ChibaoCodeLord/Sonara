@@ -4,7 +4,7 @@ import { receiveHumUpload } from '../middlewares/upload.middleware.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { streamAudioFile } from '../services/media/audioStream.service.js';
-import { resolveDemoAudioFile, proxyQbhAudio, verifyHumAudioSignature } from '../services/hum/index.js';
+import { resolvePublicDemoAudioFile, proxyQbhAudio, verifyHumAudioSignature } from '../services/hum/index.js';
 import { ApiError } from '../utils/apiError.js';
 import { respond } from '../utils/respond.js';
 import * as hum from '../services/hum/hum.service.js';
@@ -31,7 +31,7 @@ router.get(
 router.get(
   '/demo-audio/:filename',
   asyncHandler(async (req, res) => {
-    const filePath = await resolveDemoAudioFile(req.params.filename);
+    const filePath = await resolvePublicDemoAudioFile(req.params.filename);
     await streamAudioFile(filePath, req.headers.range, res);
   }),
 );

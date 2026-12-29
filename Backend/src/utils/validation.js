@@ -55,3 +55,78 @@ export function idList(value, field = 'song_ids', max = 200) {
   if (new Set(ids.map(String)).size !== ids.length) throw new ApiError(400, `${field} không được trùng ID.`);
   return ids;
 }
+export function safeHttpsUrl(value, field = 'URL', { allowEmpty = true, max = 500 } = {}) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    if (allowEmpty) return '';
+    throw new ApiError(400, `${field} là bắt buộc.`);
+  }
+  const raw = text(String(value), field, { min: 1, max });
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ApiError(400, `${field} phải là đường dẫn HTTPS hợp lệ.`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new ApiError(400, `${field} chỉ chấp nhận giao thức https://.`);
+  }
+  return parsed.href;
+}
+export function safeMediaUrl(value, field = 'URL hình ảnh', { allowDataImage = false, maxDataLength = 350000 } = {}) {
+  if (value === undefined || value === null || String(value).trim() === '') return '';
+  if (typeof value !== 'string') throw new ApiError(400, `${field} phải là chuỗi.`);
+  const raw = value.trim();
+  if (raw.startsWith('/uploads/') || raw.startsWith('/images/')) {
+    if (raw.length > 300 || raw.includes('..') || /[<>"'\s]/.test(raw)) {
+      throw new ApiError(400, `${field} nội bộ không hợp lệ.`);
+    }
+    return raw;
+  }
+  if (allowDataImage && raw.startsWith('data:image/')) {
+    if (raw.length > maxDataLength || !/^data:image\/(png|jpe?g|webp);base64,[a-z0-9+/=\s]+$/i.test(raw)) {
+      throw new ApiError(400, `${field} dạng ảnh nhúng không hợp lệ hoặc vượt kích thước cho phép.`);
+    }
+    return raw;
+  }
+  return safeHttpsUrl(raw, field, { allowEmpty: false, max: 1000 });
+}
+export function safeSocialLinks(value, field = 'social_links') {
+  if (value === undefined || value === null || value === '') return {};
+  let obj = value;
+  if (typeof value === 'string') {
+    try {
+      obj = JSON.parse(value);
+    } catch {
+      throw new ApiError(400, `${field} phải là đối tượng JSON hợp lệ.`);
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new ApiError(400, `${field} phải là đối tượng key-value.`);
+  }
+  const entries = Object.entries(obj).slice(0, 10);
+  const out = {};
+  for (const [rawKey, rawVal] of entries) {
+    const k = String(rawKey || '')
+      .trim()
+      .replace(/[^a-z0-9_-]/gi, '')
+      .slice(0, 32);
+    if (!k || rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
+    out[k] = safeHttpsUrl(String(rawVal), `${field}.${k}`, { allowEmpty: false, max: 500 });
+  }
+  return out;
+}
+export function safeJsonObject(value, field = 'Dữ liệu') {
+  if (value === undefined || value === null || value === '') return {};
+  let obj = value;
+  if (typeof value === 'string') {
+    try {
+      obj = JSON.parse(value);
+    } catch {
+      throw new ApiError(400, `${field} phải là JSON hợp lệ.`);
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new ApiError(400, `${field} phải là đối tượng JSON.`);
+  }
+  return obj;
+}

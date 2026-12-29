@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  User,
   Artist,
   Album,
   Track,
@@ -14,7 +15,19 @@ import {
   CreatorPayout,
 } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
-import { objectId, text, pagination, choice, escapeRegex, idList } from '../../utils/validation.js';
+import {
+  objectId,
+  text,
+  email as parseEmail,
+  pagination,
+  choice,
+  escapeRegex,
+  idList,
+  safeHttpsUrl,
+  safeMediaUrl,
+  safeSocialLinks,
+  safeJsonObject,
+} from '../../utils/validation.js';
 import { transaction } from '../../utils/transaction.js';
 import { createUploadedTrack } from '../admin/adminUpload.service.js';
 import { enrichTracks } from '../media/track.service.js';
@@ -33,9 +46,9 @@ export async function submitApplication(user, body = {}) {
     user_id: user._id,
     artist_name,
     genres,
-    avatar_url: typeof body.avatar_url === 'string' ? body.avatar_url.slice(0, 500000) : '',
+    avatar_url: safeMediaUrl(body.avatar_url, 'Ảnh đại diện', { allowDataImage: true, maxDataLength: 350000 }),
     bio: text(body.bio || '', 'Tiểu sử', { min: 0, max: 2000 }),
-    social_links: body.social_links || {},
+    social_links: safeSocialLinks(body.social_links),
     verification_method: choice(body.verification_method || 'identity_doc', 'verification_method', [
       'identity_doc',
       'social_link',
@@ -81,25 +94,47 @@ export async function submitClaim(user, body = {}) {
     user_id: user._id,
     artist_id,
     evidence_note: text(body.evidence_note, 'Bằng chứng sở hữu', { min: 5, max: 2000 }),
-    evidence_url: text(body.evidence_url || '', 'Liên kết bằng chứng', { min: 0, max: 500 }),
+    evidence_url: safeHttpsUrl(body.evidence_url || '', 'Liên kết bằng chứng', { allowEmpty: true, max: 500 }),
   });
 }
 
-export async function listManagedArtists(user) {
-  const rows = await Artist.find({
-    $or: [{ owner_user_id: user._id }, { 'team_members.user_id': user._id }],
-  }).lean();
-  return rows.map((r) => ({ ...r, id: String(r._id) }));
+function getMemberRole(artist, user) {
+  if (!artist || !user) return null;
+  if (user.role === 'admin') return 'owner';
+  if (artist.owner_user_id && String(artist.owner_user_id) === String(user._id)) return 'owner';
+  const hit = (artist.team_members || []).find(
+    (m) =>
+      (m.user_id && String(m.user_id) === String(user._id)) ||
+      (m.email && user.email && m.email.toLowerCase() === String(user.email).toLowerCase()),
+  );
+  return hit?.role || null;
 }
 
-async function resolveArtistScope(user, artistIdParam) {
+export async function listManagedArtists(user) {
+  const emailLower = String(user?.email || '').toLowerCase();
+  const orConds = [{ owner_user_id: user._id }, { 'team_members.user_id': user._id }];
+  if (emailLower) orConds.push({ 'team_members.email': emailLower });
+  const rows = await Artist.find({ $or: orConds }).lean();
+  return rows.map((r) => ({ ...r, id: String(r._id), my_role: getMemberRole(r, user) || 'viewer' }));
+}
+
+async function resolveArtistScope(user, artistIdParam, allowedRoles = ['owner', 'editor', 'viewer']) {
   const managed = await listManagedArtists(user);
+  let chosen;
   if (artistIdParam) {
     const found = managed.find((a) => a.id === String(artistIdParam));
     if (!found && user.role !== 'admin') throw new ApiError(403, 'Bạn không có quyền truy cập hồ sơ nghệ sĩ này.');
-    return found || (await Artist.findById(artistIdParam).lean());
+    chosen = found || (await Artist.findById(objectId(artistIdParam, 'Artist ID')).lean());
+  } else {
+    chosen = managed.find((a) => allowedRoles.includes(a.my_role)) || managed[0] || null;
   }
-  return managed[0] || null;
+  if (chosen && user.role !== 'admin') {
+    const memberRole = getMemberRole(chosen, user);
+    if (!memberRole || !allowedRoles.includes(memberRole)) {
+      throw new ApiError(403, 'Vai trò của bạn trong nhóm nghệ sĩ không có quyền thực hiện thao tác này.');
+    }
+  }
+  return chosen;
 }
 
 export async function creatorOverview(user, query = {}) {
@@ -201,7 +236,7 @@ export async function creatorTracks(user, query = {}) {
 }
 
 export async function createCreatorTrack(user, body = {}, files = {}) {
-  const artist = await resolveArtistScope(user, body.artist_id);
+  const artist = await resolveArtistScope(user, body.artist_id, ['owner', 'editor']);
   const submitForReview = body.submit === true || body.submit === 'true';
   let track;
 
@@ -259,7 +294,7 @@ export async function createCreatorTrack(user, body = {}, files = {}) {
     hum_index_opt_in: body.hum_index_opt_in !== false && body.hum_index_opt_in !== 'false',
     scheduled_release_at: body.scheduled_release_at ? new Date(body.scheduled_release_at) : null,
     lyric_language: body.language || 'vi',
-    credits: typeof body.credits === 'string' ? JSON.parse(body.credits || '{}') : body.credits || {},
+    credits: safeJsonObject(body.credits, 'Credits'),
     royalty_splits: parsedSplits,
     ...(parsedLyrics.length ? { synced_lyrics: parsedLyrics } : {}),
   });
@@ -278,8 +313,14 @@ export async function updateCreatorTrack(user, id, body = {}) {
   const _id = objectId(id, 'Track ID');
   const track = await Track.findById(_id);
   if (!track) throw new ApiError(404, 'Không tìm thấy bài hát.');
-  if (user.role !== 'admin' && String(track.creator_id) !== String(user._id)) {
-    throw new ApiError(403, 'Bạn không có quyền chỉnh sửa bài hát này.');
+  if (user.role !== 'admin') {
+    const isCreator = track.creator_id && String(track.creator_id) === String(user._id);
+    if (!isCreator) {
+      if (!track.artist_profile_id) {
+        throw new ApiError(403, 'Bạn không có quyền chỉnh sửa bài hát này.');
+      }
+      await resolveArtistScope(user, String(track.artist_profile_id), ['owner', 'editor']);
+    }
   }
   if (body.title !== undefined) track.title = text(body.title, 'title', { max: 300 });
   if (body.genre !== undefined) track.genre = text(body.genre, 'genre', { max: 80 });
@@ -288,7 +329,7 @@ export async function updateCreatorTrack(user, id, body = {}) {
   if (body.language !== undefined) track.lyric_language = text(body.language, 'language', { max: 10 });
   if (body.hum_index_opt_in !== undefined) track.hum_index_opt_in = Boolean(body.hum_index_opt_in);
   if (body.synced_lyrics !== undefined && Array.isArray(body.synced_lyrics)) track.synced_lyrics = body.synced_lyrics;
-  if (body.credits !== undefined) track.credits = body.credits;
+  if (body.credits !== undefined) track.credits = safeJsonObject(body.credits, 'Credits');
   if (body.royalty_splits !== undefined) track.royalty_splits = body.royalty_splits;
   if (body.submit === true) {
     track.review_status = 'PENDING_REVIEW';
@@ -309,10 +350,10 @@ export async function creatorAlbums(user, query = {}) {
 }
 
 export async function saveCreatorAlbum(user, id, body = {}) {
-  const artist = await resolveArtistScope(user, body.artist_id);
+  const artist = await resolveArtistScope(user, body.artist_id, ['owner', 'editor']);
   const title = text(body.title, 'Tên album', { max: 200 });
   const album_type = choice(body.album_type || 'album', 'album_type', ['single', 'ep', 'album']);
-  const cover_url = typeof body.cover_url === 'string' ? body.cover_url : '';
+  const cover_url = safeMediaUrl(body.cover_url, 'Ảnh bìa album', { allowDataImage: true, maxDataLength: 350000 });
   const release_date = body.release_date ? new Date(body.release_date) : new Date();
   const label = text(body.label || '', 'Hãng phát hành', { min: 0, max: 120 });
   const hasTrackIds = body.track_ids !== undefined;
@@ -323,8 +364,17 @@ export async function saveCreatorAlbum(user, id, body = {}) {
     if (id) {
       album = await Album.findById(objectId(id, 'Album ID')).session(session);
       if (!album) throw new ApiError(404, 'Không tìm thấy album.');
-      if (user.role !== 'admin' && String(album.creator_id) !== String(user._id)) {
-        throw new ApiError(403, 'Không có quyền sửa album này.');
+      if (user.role !== 'admin') {
+        const isCreator = album.creator_id && String(album.creator_id) === String(user._id);
+        if (!isCreator) {
+          const scopeArtist = album.artist_profile_id
+            ? await Artist.findById(album.artist_profile_id).session(session).lean()
+            : null;
+          const role = getMemberRole(scopeArtist, user);
+          if (!role || !['owner', 'editor'].includes(role)) {
+            throw new ApiError(403, 'Không có quyền sửa album này.');
+          }
+        }
       }
       album.set({
         title,
@@ -353,7 +403,9 @@ export async function saveCreatorAlbum(user, id, body = {}) {
         const trackFilter = { _id: { $in: trackIds }, deleted_at: null };
         if (user.role !== 'admin') {
           const managedArtists = await listManagedArtists(user);
-          const artistIds = managedArtists.map((a) => a._id);
+          const artistIds = managedArtists
+            .filter((a) => ['owner', 'editor'].includes(a.my_role))
+            .map((a) => a._id);
           if (artist?._id && !artistIds.some((aid) => String(aid) === String(artist._id))) {
             artistIds.push(artist._id);
           }
@@ -474,14 +526,18 @@ export async function creatorAnalytics(user, query = {}) {
 }
 
 export async function updateCreatorProfile(user, body = {}) {
-  const artist = await resolveArtistScope(user, body.artist_id);
+  const artist = await resolveArtistScope(user, body.artist_id, ['owner', 'editor']);
   if (!artist) throw new ApiError(404, 'Chưa có hồ sơ nghệ sĩ để cập nhật.');
   const update = {};
   if (body.name !== undefined) update.name = text(body.name, 'Tên nghệ sĩ', { max: 120 });
   if (body.biography !== undefined) update.biography = text(body.biography, 'Tiểu sử', { min: 0, max: 5000 });
-  if (body.image_url !== undefined) update.image_url = String(body.image_url);
-  if (body.banner_url !== undefined) update.banner_url = String(body.banner_url);
-  if (body.social_links !== undefined) update.social_links = body.social_links;
+  if (body.image_url !== undefined) {
+    update.image_url = safeMediaUrl(body.image_url, 'Ảnh đại diện nghệ sĩ', { allowDataImage: true, maxDataLength: 350000 });
+  }
+  if (body.banner_url !== undefined) {
+    update.banner_url = safeMediaUrl(body.banner_url, 'Ảnh bìa nghệ sĩ', { allowDataImage: true, maxDataLength: 350000 });
+  }
+  if (body.social_links !== undefined) update.social_links = safeSocialLinks(body.social_links);
   const saved = await Artist.findByIdAndUpdate(artist._id, { $set: update }, { new: true }).lean();
   return { ...saved, id: String(saved._id) };
 }
@@ -518,13 +574,35 @@ export async function fileCounterNotice(user, dmcaId, body = {}) {
   return row;
 }
 
+async function computeRealCreatorBalance(user, artistIdParam, session = null) {
+  const managed = await listManagedArtists(user);
+  const ownedIds = managed
+    .filter((a) => String(a.owner_user_id || '') === String(user._id) || a.my_role === 'owner')
+    .map((a) => a._id);
+  const trackFilter = ownedIds.length
+    ? { deleted_at: null, $or: [{ creator_id: user._id }, { artist_profile_id: { $in: ownedIds } }] }
+    : { deleted_at: null, creator_id: user._id };
+  const trackQuery = Track.find(trackFilter).select('play_count popularity');
+  if (session) trackQuery.session(session);
+  const tracks = await trackQuery.lean();
+  const realPlays = tracks.reduce((sum, t) => sum + Math.max(0, Number(t.play_count || t.popularity || 0)), 0);
+  const grossVnd = Math.round(realPlays * 68);
+
+  const payoutQuery = CreatorPayout.find({ user_id: user._id }).sort({ created_at: -1 });
+  if (session) payoutQuery.session(session);
+  const payouts = await payoutQuery.lean();
+  const reservedVnd = payouts
+    .filter((p) => ['PENDING', 'PROCESSED'].includes(p.status))
+    .reduce((s, p) => s + Math.max(0, Number(p.amount_vnd || 0)), 0);
+  const availableVnd = Math.max(0, grossVnd - reservedVnd);
+  return { grossVnd, reservedVnd, availableVnd, payouts, realPlays };
+}
+
 export async function creatorRevenue(user, query = {}) {
-  const overview = await creatorOverview(user, query);
-  const payouts = await CreatorPayout.find({ user_id: user._id }).sort({ created_at: -1 }).lean();
-  const grossVnd = Math.round((overview.kpis.plays_28d || 14820) * 68);
-  const paidVnd = payouts.filter((p) => p.status === 'PROCESSED').reduce((s, p) => s + p.amount_vnd, 0);
+  await resolveArtistScope(user, query.artist_id);
+  const { grossVnd, availableVnd, payouts } = await computeRealCreatorBalance(user, query.artist_id);
   return {
-    balance_vnd: Math.max(0, grossVnd - paidVnd),
+    balance_vnd: availableVnd,
     monthly_series: [
       { month: '07/2026', amount_vnd: Math.round(grossVnd * 0.62) },
       { month: '08/2026', amount_vnd: Math.round(grossVnd * 0.74) },
@@ -539,27 +617,87 @@ export async function creatorRevenue(user, query = {}) {
 }
 
 export async function requestPayout(user, body = {}) {
-  const amount = Number(body.amount_vnd);
-  if (!Number.isFinite(amount) || amount < 200000) throw new ApiError(400, 'Số tiền rút tối thiểu là 200.000đ.');
-  return CreatorPayout.create({
-    user_id: user._id,
-    amount_vnd: Math.round(amount),
-    bank_name: text(body.bank_name, 'Ngân hàng', { max: 80 }),
-    account_number_masked: text(body.account_number_masked, 'Số tài khoản', { max: 30 }),
-    account_holder: text(body.account_holder, 'Chủ tài khoản', { max: 120 }),
+  const amount = Math.round(Number(body.amount_vnd));
+  if (!Number.isSafeInteger(amount) || amount < 200000 || amount > 500000000) {
+    throw new ApiError(400, 'Số tiền rút hợp lệ là từ 200.000đ đến 500.000.000đ.');
+  }
+  const bank_name = text(body.bank_name, 'Ngân hàng', { max: 80 });
+  const account_number_masked = text(body.account_number_masked, 'Số tài khoản', { max: 30 });
+  const account_holder = text(body.account_holder, 'Chủ tài khoản', { max: 120 });
+
+  return transaction(async (session) => {
+    // Serialize concurrent payout requests for the same creator user
+    await User.updateOne({ _id: user._id }, { $inc: { admin_revision: 1 } }, { session });
+    const { availableVnd } = await computeRealCreatorBalance(user, body.artist_id, session);
+    if (amount > availableVnd) {
+      throw new ApiError(
+        409,
+        `Số dư khả dụng không đủ (hiện có ${availableVnd.toLocaleString('vi-VN')}đ, đã trừ các lệnh đang chờ xử lý).`,
+      );
+    }
+    const [created] = await CreatorPayout.create(
+      [
+        {
+          user_id: user._id,
+          amount_vnd: amount,
+          bank_name,
+          account_number_masked,
+          account_holder,
+        },
+      ],
+      { session },
+    );
+    return created;
   });
 }
 
 export async function updateCreatorTeam(user, body = {}) {
-  const artist = await resolveArtistScope(user, body.artist_id);
+  const artist = await resolveArtistScope(user, body.artist_id, ['owner']);
   if (!artist) throw new ApiError(404, 'Không tìm thấy hồ sơ nghệ sĩ.');
-  const members = Array.isArray(body.team_members)
-    ? body.team_members.slice(0, 15).map((m) => ({
-        email: text(m.email, 'Email thành viên', { max: 254 }),
-        name: text(m.name || m.email, 'Tên thành viên', { max: 80 }),
-        role: choice(m.role || 'viewer', 'role', ['owner', 'editor', 'viewer']),
-      }))
+  const rawMembers = Array.isArray(body.team_members) ? body.team_members.slice(0, 15) : [];
+  const parsed = [];
+  const seenEmails = new Set();
+  for (const m of rawMembers) {
+    const em = parseEmail(m?.email);
+    if (seenEmails.has(em)) continue;
+    seenEmails.add(em);
+    parsed.push({
+      email: em,
+      name: text(m?.name || em, 'Tên thành viên', { max: 80 }),
+      role: choice(m?.role || 'viewer', 'role', ['owner', 'editor', 'viewer']),
+    });
+  }
+
+  const matchedUsers = parsed.length
+    ? await User.find({ email: { $in: parsed.map((p) => p.email) } })
+        .select('_id email display_name')
+        .lean()
     : [];
+  const userByEmail = new Map(matchedUsers.map((u) => [u.email.toLowerCase(), u]));
+
+  const members = parsed.map((p) => {
+    const foundUser = userByEmail.get(p.email);
+    const isPrimaryOwner = artist.owner_user_id && foundUser && String(foundUser._id) === String(artist.owner_user_id);
+    return {
+      ...(foundUser ? { user_id: foundUser._id } : {}),
+      email: p.email,
+      name: p.name,
+      role: isPrimaryOwner ? 'owner' : p.role,
+    };
+  });
+
+  if (artist.owner_user_id && !members.some((m) => m.user_id && String(m.user_id) === String(artist.owner_user_id))) {
+    const ownerDoc = await User.findById(artist.owner_user_id).select('_id email display_name').lean();
+    if (ownerDoc) {
+      members.unshift({
+        user_id: ownerDoc._id,
+        email: ownerDoc.email,
+        name: ownerDoc.display_name || ownerDoc.email,
+        role: 'owner',
+      });
+    }
+  }
+
   const saved = await Artist.findByIdAndUpdate(artist._id, { $set: { team_members: members } }, { new: true }).lean();
   return saved.team_members || [];
 }

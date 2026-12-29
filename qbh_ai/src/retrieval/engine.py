@@ -675,7 +675,7 @@ class DemoEngine:
                 print(f'Skip invalid vocal stem for {path.name}: {err}',flush=True)
         return song_id,entry,was_cached
 
-    def rebuild(self,corpus_source=None,cancel_event=None):
+    def rebuild(self,corpus_source=None,cancel_event=None,indexed_files=None):
         t0=time.perf_counter()
         if corpus_source in {'demo_library','catalog'}:
             self.corpus_source=corpus_source
@@ -708,6 +708,8 @@ class DemoEngine:
                 if song_id in updated:
                     continue
                 updated[song_id]=entry
+                if indexed_files is not None:
+                    indexed_files.append(path.name)
                 if was_cached:cached_reused+=1
                 else:embedded_new+=1
             except Exception as err:
@@ -733,11 +735,11 @@ class DemoEngine:
         self.indexing_status={'active':False,'phase':'done','corpus_source':self.corpus_source,'done':total,'total':total,'percent':100,'current':'','embedded_new':embedded_new,'cached_reused':cached_reused,'failed_count':len(failed),'failed':failed[-10:],'elapsed_seconds':round(time.perf_counter()-t0,2),'error':None}
         return self.library()
 
-    def upsert_files(self,filenames,corpus_source=None,cancel_event=None):
+    def upsert_files(self,filenames,corpus_source=None,cancel_event=None,indexed_files=None):
         t0=time.perf_counter()
         target=corpus_source if corpus_source in {'demo_library','catalog'} else self.corpus_source
         if target!=self.corpus_source or not self.songs:
-            return self.rebuild(target,cancel_event=cancel_event)
+            return self.rebuild(target,cancel_event=cancel_event,indexed_files=indexed_files)
         base_dir=DATA_ROOT/('catalog_library' if target=='catalog' else 'library')
         manifest=self._load_catalog_manifest() if target=='catalog' else {}
         paths=[]
@@ -767,6 +769,8 @@ class DemoEngine:
             try:
                 song_id,entry,was_cached=self._index_single_path(path,manifest,v8_idx,v8_vocal_idx)
                 updated[song_id]=entry
+                if indexed_files is not None:
+                    indexed_files.append(path.name)
                 affected_sids.add(song_id)
                 if was_cached:cached_reused+=1
                 else:embedded_new+=1
@@ -917,6 +921,10 @@ class DemoEngine:
                 {'chunks':len(song['starts'])} for song in self.songs.values()]
 
     def save_index(self):
+        self.info['index_revision']=digest_json(sorted(
+            (sid, song.get('catalog_track_id') or '', song['path'].name, song.get('vocal_sha256') or '')
+            for sid,song in self.songs.items()
+        ))
         value={'model':self.info,'corpus_source':self.corpus_source,'songs':self.library()}
         raw=json.dumps(value,ensure_ascii=False,indent=2)
         cache_root=DATA_ROOT/'.cache'
