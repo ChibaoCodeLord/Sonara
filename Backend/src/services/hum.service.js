@@ -6,7 +6,7 @@ import { enrichTracks } from './track.service.js';
 import { getSystemHumContext, qbhFetch, signHumAudioUrl } from './adminHum.service.js';
 
 async function callPythonQbh(fileBuffer, searchMode, cascadeK, queryOptions = {}) {
-  const mode = searchMode || 'v8_sota';
+  const mode = searchMode || 'v75_faiss_v8_adaptive';
   const timeoutMs = 120000;
   const kHeader = Number(cascadeK) > 0 ? String(Math.min(500, Math.round(Number(cascadeK)))) : 'auto';
   return qbhFetch('/api/search', {
@@ -37,10 +37,10 @@ export async function qbhHealth() {
     active_corpus: config.active_corpus || 'catalog',
     model_version: config.active_model_code,
     model_name: activeModel?.name || config.active_model_code,
-    default_search_mode: 'v8_sota',
+    default_search_mode: 'v75_faiss_v8_adaptive',
     default_cascade_k: Number(config.default_cascade_k) > 0 ? Number(config.default_cascade_k) : null,
     default_query_options: config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 },
-    indexed_tracks: indexedTracks || totalTracks,
+    indexed_tracks: (health.ok && Array.isArray(health.data?.songs) && health.data.songs.length) || indexedTracks || totalTracks,
     total_tracks: totalTracks,
     engine_label: health.ok ? health.data?.model?.label : null,
   };
@@ -57,8 +57,8 @@ export async function searchHum(user, file, body = {}) {
   if (flag && flag.enabled === false) {
     throw new ApiError(503, 'Tính năng tìm kiếm bằng giai điệu đang tạm bảo trì.');
   }
-  // Production main flow uses V8 Two-Stage (v8_sota) without DTW/CNN Reranker for best speed & accuracy.
-  const systemSearchMode = 'v8_sota';
+  // Production main flow uses V7.5 FAISS Adaptive -> V8 Pure diag_shingle (AI/demo).
+  const systemSearchMode = 'v75_faiss_v8_adaptive';
   const rawK = Number(config.default_cascade_k);
   const systemCascadeK = Number.isFinite(rawK) && rawK > 0 ? Math.min(500, Math.round(rawK)) : 0;
   const baseQueryOptions = config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 };
@@ -122,12 +122,15 @@ function splitArtistTitle(rawTitle) {
   if (rawPyCandidates.length) {
     engineUsed = true;
     modelVersion = config.active_model_code || pyResult.model_label || modelVersion;
-    const directIds = [...new Set(rawPyCandidates.map(r => r.catalog_track_id).filter(Boolean))];
+    const directIds = [...new Set(rawPyCandidates.map(r => r.catalog_track_id || r.track_id).filter(Boolean))];
     const directTracks = directIds.length
       ? await Track.find({ _id: { $in: directIds }, deleted_at: null }).lean()
       : [];
     const byId = new Map(directTracks.map(t => [String(t._id), t]));
-    const needsTitleFallback = rawPyCandidates.some(r => !r.catalog_track_id || !byId.has(String(r.catalog_track_id)));
+    const needsTitleFallback = rawPyCandidates.some(r => {
+      const tid = r.catalog_track_id || r.track_id;
+      return !tid || !byId.has(String(tid));
+    });
     const byExactTitle = new Map();
     const byNormTitle = new Map();
     if (needsTitleFallback) {
@@ -150,7 +153,8 @@ function splitArtistTitle(rawTitle) {
       const parsed = splitArtistTitle(rawTitle);
       const normFull = normalizeSongKey(rawTitle);
       const normSong = normalizeSongKey(parsed.title);
-      const matched = (r.catalog_track_id && byId.get(String(r.catalog_track_id)))
+      const directId = r.catalog_track_id || r.track_id;
+      const matched = (directId && byId.get(String(directId)))
         || byExactTitle.get(cleanTitle)
         || byExactTitle.get(parsed.title.toLowerCase())
         || byNormTitle.get(normFull)
@@ -169,11 +173,13 @@ function splitArtistTitle(rawTitle) {
       }
       return {
         directItem: {
-          id: String(r.song_id || `demo_${idx}`),
+          id: String(r.catalog_track_id || r.track_id || r.song_id || `demo_${idx}`),
           title: parsed.title,
-          artist: parsed.artist,
+          artist: r.artist || parsed.artist,
           coverUrl: '/images/catalog-placeholder.svg',
-          audioUrl: r.filename ? `/api/v1/hum/demo-audio/${encodeURIComponent(r.filename)}` : null,
+          audioUrl: (r.audio_url && String(r.audio_url).startsWith('http'))
+            ? r.audio_url
+            : (r.filename ? `/api/v1/hum/demo-audio/${encodeURIComponent(r.filename)}` : null),
           duration: Math.round((Number(r.duration) || 0) * 1000),
           isDemoTrack: true,
         },

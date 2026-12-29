@@ -50,6 +50,9 @@ export function verifyHumAudioSignature(resourceKey, exp, sig) {
 }
 
 const VALID_MODES = [
+  'v75_faiss_v8_adaptive',
+  'v75_v8',
+  'v8_faiss_shingle',
   'v8_sota',
   'embedding',
   'cascade',
