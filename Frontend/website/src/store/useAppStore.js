@@ -6,6 +6,24 @@ import { usePlayerStore } from './usePlayerStore.js';
 import { emptyLibrary, libraryFields, libraryIdentity, snapshotLibrary } from '../utils/localLibrary.js';
 import { normalizeEmail, testLibraryEmail, testLibraryVersion } from '../utils/testLibrary.js';
 import { apiRequest, setStoredTokens } from '../utils/apiClient.js';
+import { isFullApiMode } from '../utils/dataMode.js';
+import {
+  fetchLikedSongs,
+  fetchFollowingArtists,
+  fetchUserPlaylists,
+  fetchPlaylistDetailApi,
+  createPlaylistApi,
+  updatePlaylistApi,
+  deletePlaylistApi,
+  addPlaylistTrackApi,
+  removePlaylistTrackApi,
+  reorderPlaylistApi,
+  fetchPlaybackHistoryApi,
+  fetchNotificationsApi,
+  markNotificationReadApi,
+  fetchSearchHistoryApi,
+  deleteSearchHistoryApi,
+} from '../services/coreApi.js';
 
 const defaultProfile = { name: 'Người nghe', bio: '', avatar: '/images/catalog-placeholder.svg' };
 const union = (left, right) => [...new Set([...left, ...right])];
@@ -149,8 +167,75 @@ export const useAppStore = create(persist((set, get) => ({
       searchHistory: [clean, ...state.searchHistory.filter(t => t.toLowerCase() !== clean.toLowerCase())].slice(0, 12),
     }));
   },
-  removeSearchHistory: term => set(state => ({ searchHistory: state.searchHistory.filter(t => t !== term) })),
-  clearSearchHistory: () => set({ searchHistory: [] }),
+  removeSearchHistory: term => {
+    set(state => ({ searchHistory: state.searchHistory.filter(t => t !== term) }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      deleteSearchHistoryApi(term).catch(() => {});
+    }
+  },
+  clearSearchHistory: () => {
+    set({ searchHistory: [] });
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      deleteSearchHistoryApi().catch(() => {});
+    }
+  },
+
+  syncFullApiData: async () => {
+    if (!isFullApiMode()) return;
+    const session = get().session;
+    if (!session || session.demo) return;
+    try {
+      const [likesRes, followsRes, playlistsRes, historyRes, notifRes, searchHistRes] = await Promise.allSettled([
+        fetchLikedSongs(200),
+        fetchFollowingArtists(200),
+        fetchUserPlaylists(50),
+        fetchPlaybackHistoryApi(50),
+        fetchNotificationsApi(),
+        fetchSearchHistoryApi(),
+      ]);
+
+      const playerPatch = {};
+      if (likesRes.status === 'fulfilled') playerPatch.likedSongIds = likesRes.value.ids;
+      if (followsRes.status === 'fulfilled') playerPatch.followedArtistIds = followsRes.value.ids;
+      if (Object.keys(playerPatch).length) usePlayerStore.setState(playerPatch);
+
+      const appPatch = {};
+      if (playlistsRes.status === 'fulfilled') {
+        const rawList = playlistsRes.value || [];
+        const detailed = await Promise.all(
+          rawList.slice(0, 20).map(async p => {
+            const detail = await fetchPlaylistDetailApi(String(p.id || p._id)).catch(() => null);
+            return detail || {
+              id: String(p.id || p._id),
+              title: p.title || p.name || 'Playlist',
+              description: p.description || '',
+              coverUrl: p.coverUrl || p.image_url || '/images/catalog-placeholder.svg',
+              songIds: [],
+              owned: true,
+              isPublic: Boolean(p.is_public),
+              owner: get().profile.name,
+              tag: 'CỦA BẠN',
+            };
+          })
+        );
+        const nonOwned = get().playlists.filter(p => !p.owned);
+        appPatch.playlists = [
+          ...detailed.map(p => ({ ...p, owner: get().profile.name })),
+          ...nonOwned,
+        ];
+      }
+      if (historyRes.status === 'fulfilled') {
+        appPatch.history = historyRes.value.map(h => ({ songId: h.songId, at: h.at }));
+      }
+      if (notifRes.status === 'fulfilled') {
+        appPatch.notifications = notifRes.value;
+      }
+      if (searchHistRes.status === 'fulfilled') {
+        appPatch.searchHistory = searchHistRes.value;
+      }
+      if (Object.keys(appPatch).length) set(appPatch);
+    } catch {}
+  },
 
   signInDemo: (name, email, extra = {}) => changeSession(set, get, {
     id: extra.id || 'me',
@@ -171,6 +256,7 @@ export const useAppStore = create(persist((set, get) => ({
     setStoredTokens({ token: data.token, refresh_token: data.refresh_token });
     changeSession(set, get, { ...data.user, demo: false }, data.user.name);
     set({ demoPlan: data.user.plan || 'free' });
+    if (isFullApiMode()) get().syncFullApiData();
     return data.user;
   },
 
@@ -181,6 +267,7 @@ export const useAppStore = create(persist((set, get) => ({
     });
     setStoredTokens({ token: data.token, refresh_token: data.refresh_token });
     changeSession(set, get, { ...data.user, demo: false }, data.user.name);
+    if (isFullApiMode()) get().syncFullApiData();
     return data.user;
   },
 
@@ -193,6 +280,7 @@ export const useAppStore = create(persist((set, get) => ({
           demoPlan: user.plan || state.demoPlan,
           profile: { ...state.profile, name: user.name || state.profile.name, bio: user.bio ?? state.profile.bio },
         }));
+        if (isFullApiMode()) get().syncFullApiData();
       }
     } catch {}
   },
@@ -244,27 +332,56 @@ export const useAppStore = create(persist((set, get) => ({
       }, ...state.playlists],
     }));
     if (get().session && !get().session.demo) {
-      apiRequest('/playlists', { method: 'POST', body: { title: values.title.trim(), description: values.description || '', is_public: values.isPublic ?? false } }).catch(() => {});
+      createPlaylistApi({ title: values.title.trim(), description: values.description || '', isPublic: values.isPublic ?? false })
+        .then(created => {
+          if (isFullApiMode() && created?.id) {
+            set(state => ({
+              playlists: state.playlists.map(p => p.id === id ? { ...p, id: String(created.id), coverUrl: created.coverUrl || p.coverUrl } : p),
+            }));
+          }
+        })
+        .catch(() => {});
     }
     return id;
   },
 
-  updatePlaylist: (id, values) => set(state => ({
-    playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, ...values } : item),
-  })),
-  deletePlaylist: id => set(state => ({
-    playlists: state.playlists.filter(item => item.id !== id || !item.owned),
-    savedPlaylistIds: state.savedPlaylistIds.filter(item => item !== id),
-  })),
+  updatePlaylist: (id, values) => {
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, ...values } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      updatePlaylistApi(id, values).catch(() => {});
+    }
+  },
+  deletePlaylist: id => {
+    set(state => ({
+      playlists: state.playlists.filter(item => item.id !== id || !item.owned),
+      savedPlaylistIds: state.savedPlaylistIds.filter(item => item !== id),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      deletePlaylistApi(id).catch(() => {});
+    }
+  },
   addTrack: (id, songId) => {
     const playlist = get().playlists.find(item => item.id === id && item.owned);
     if (!playlist || playlist.songIds.includes(songId)) return false;
-    get().updatePlaylist(id, { songIds: [...playlist.songIds, songId] });
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, songIds: [...playlist.songIds, songId] } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      addPlaylistTrackApi(id, songId).catch(() => {});
+    }
     return true;
   },
   removeTrack: (id, songId) => {
     const playlist = get().playlists.find(item => item.id === id && item.owned);
-    if (playlist) get().updatePlaylist(id, { songIds: playlist.songIds.filter(item => item !== songId) });
+    if (!playlist) return;
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, songIds: playlist.songIds.filter(x => x !== songId) } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      removePlaylistTrackApi(id, songId).catch(() => {});
+    }
   },
   moveTrack: (id, index, directionOrTarget) => {
     const playlist = get().playlists.find(item => item.id === id && item.owned);
@@ -274,7 +391,12 @@ export const useAppStore = create(persist((set, get) => ({
     if (target < 0 || target >= ids.length) return;
     const [moved] = ids.splice(index, 1);
     ids.splice(target, 0, moved);
-    get().updatePlaylist(id, { songIds: ids });
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, songIds: ids } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      reorderPlaylistApi(id, ids).catch(() => {});
+    }
   },
   reorderTracks: (id, fromIndex, toIndex) => {
     const playlist = get().playlists.find(item => item.id === id && item.owned);
@@ -282,16 +404,26 @@ export const useAppStore = create(persist((set, get) => ({
     const ids = [...playlist.songIds];
     const [moved] = ids.splice(fromIndex, 1);
     ids.splice(toIndex, 0, moved);
-    get().updatePlaylist(id, { songIds: ids });
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === id && item.owned ? { ...item, songIds: ids } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      reorderPlaylistApi(id, ids).catch(() => {});
+    }
   },
   toggleSaved: (key, id) => {
     if (!['savedAlbumIds', 'savedPlaylistIds', 'followedShowIds', 'savedEpisodeIds', 'followedUserIds'].includes(key)) return;
     set(state => ({ [key]: state[key].includes(id) ? state[key].filter(item => item !== id) : [...state[key], id] }));
   },
   createFolder: title => set(state => ({ folders: [...state.folders, { id: globalThis.crypto.randomUUID(), title }] })),
-  markRead: id => set(state => ({
-    notifications: state.notifications.map(item => !id || item.id === id ? { ...item, read: true } : item),
-  })),
+  markRead: id => {
+    set(state => ({
+      notifications: state.notifications.map(item => !id || item.id === id ? { ...item, read: true } : item),
+    }));
+    if (isFullApiMode() && get().session && !get().session.demo) {
+      markNotificationReadApi(id).catch(() => {});
+    }
+  },
   recordListen: songId => set(state => ({
     history: [{ songId, at: Date.now() }, ...state.history.filter(item => item.songId !== songId)].slice(0, 100),
   })),

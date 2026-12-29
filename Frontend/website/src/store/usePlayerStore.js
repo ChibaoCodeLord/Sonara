@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { browserStorage } from '../utils/browserStorage.js';
 import { playableTrack } from '../utils/catalogEntities.js';
+import { isFullApiMode } from '../utils/dataMode.js';
+import { getStoredTokens } from '../utils/apiClient.js';
+import { setSongLikedApi, setArtistFollowedApi } from '../services/coreApi.js';
 
 const trackDuration = song => ['youtube', 'youtube-audio', 'audio', 'audius', 'archive'].includes(song?.provider) ? song.durationSeconds || 0 : song?.durationSeconds || 235;
 
@@ -37,7 +40,18 @@ export const usePlayerStore = create(persist((set, get) => ({
   // User Library state
   likedSongIds: [],
   followedArtistIds: [],
-  toggleFollow: (artistId) => set(state => ({ followedArtistIds: state.followedArtistIds.includes(artistId) ? state.followedArtistIds.filter(id => id !== artistId) : [...state.followedArtistIds, artistId] })),
+  toggleFollow: (artistId) => {
+    const wasFollowing = get().followedArtistIds.includes(artistId);
+    const nextFollowing = !wasFollowing;
+    set(state => ({
+      followedArtistIds: wasFollowing
+        ? state.followedArtistIds.filter(id => id !== artistId)
+        : [...state.followedArtistIds, artistId],
+    }));
+    if (isFullApiMode() && getStoredTokens()?.token) {
+      setArtistFollowedApi(artistId, nextFollowing).catch(() => {});
+    }
+  },
 
   // Toast message
   toastMessage: null,
@@ -201,14 +215,18 @@ export const usePlayerStore = create(persist((set, get) => ({
   },
 
   toggleFavorite: (songId) => {
+    const exists = get().likedSongIds.includes(songId);
+    const nextLiked = !exists;
     set((state) => {
-      const exists = state.likedSongIds.includes(songId);
       const next = exists
         ? state.likedSongIds.filter(id => id !== songId)
         : [...state.likedSongIds, songId];
       get().setToast(exists ? 'Đã xóa bài hát khỏi Thư viện' : 'Đã thêm bài hát vào Bài hát yêu thích');
       return { likedSongIds: next };
     });
+    if (isFullApiMode() && getStoredTokens()?.token) {
+      setSongLikedApi(songId, nextLiked).catch(() => {});
+    }
   },
 
   addToQueue: (song) => {

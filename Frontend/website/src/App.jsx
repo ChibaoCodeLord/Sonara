@@ -1,5 +1,7 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { createBrowserRouter,RouterProvider, Routes, Route } from 'react-router-dom';
+import { useAppStore } from './store/useAppStore';
+import { useDataMode } from './utils/dataMode';
 import { MainLayout } from './components/layout/MainLayout';
 import { HomePage } from './pages/HomePage';
 import { ChartsPage } from './pages/ChartsPage';
@@ -32,10 +34,23 @@ const OnboardingPage = loadScreen(() => import('./pages/OnboardingPage'), 'Onboa
 const AdminApp=lazy(()=>import('./admin/AdminApp'));
 const CreatorApp=lazy(()=>import('./creator/CreatorApp'));
 
+function FullApiSync() {
+  const { isFullApi } = useDataMode();
+  const session = useAppStore(s => s.session);
+  const syncFullApiData = useAppStore(s => s.syncFullApiData);
+  useEffect(() => {
+    if (isFullApi && session && !session.demo) {
+      syncFullApiData();
+    }
+  }, [isFullApi, session?.id, session?.demo, syncFullApiData]);
+  return null;
+}
+
 function AppRoutes() {
   return (
     <>
       <ThemeSync />
+      <FullApiSync />
       <Suspense fallback={<div className="bg-sonara-base text-sonara-text min-h-screen p-8"><LoadingState /></div>}>
       <Routes>
         <Route path="admin/*" element={<AdminApp/>}/>
