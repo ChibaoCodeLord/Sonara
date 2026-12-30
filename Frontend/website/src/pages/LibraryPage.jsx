@@ -4,14 +4,14 @@ import {
   Plus, FolderPlus, Grid2X2, List, Heart, Play, Folder, Search,
   Music2, Import, History, Flame, Mic, Trash2
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
 import { podcastsData, findEpisode } from '../data/catalog';
 import { viPodcastShows } from '../data/viSeedData';
 import { TrackRow } from '../components/ui/TrackRow';
 import { PageHeading, SectionHeading, ContentCard, EmptyState } from '../components/ui/Screen';
-import { apiRequest } from '../utils/apiClient';
+import { apiRequest } from '../lib/apiClient';
 import { formatTime } from '../utils/formatters';
 
 const allShows = [...viPodcastShows, ...podcastsData];
@@ -33,7 +33,8 @@ export function LibraryPage() {
   const [sort, setSort] = useState('recent');
   const [view, setView] = useState('grid');
   const [folderId, setFolderId] = useState('');
-  const [serverHumLogs, setServerHumLogs] = useState([]);
+  const [serverHumLogs, setServerHumLogs] = useState(null);
+  const isApiSession = Boolean(app.session && !app.session.demo);
 
   useEffect(() => {
     const t = params.get('tab');
@@ -41,10 +42,18 @@ export function LibraryPage() {
   }, [params]);
 
   useEffect(() => {
-    if (filter === 'hum' && app.session && !app.session.demo) {
-      apiRequest('/hum/history').then(rows => { if (Array.isArray(rows)) setServerHumLogs(rows); }).catch(() => {});
-    }
-  }, [filter, app.session]);
+    setServerHumLogs(null);
+    if (filter !== 'hum' || !isApiSession) return;
+    let active = true;
+    apiRequest('/hum/history')
+      .then(rows => {
+        if (active && Array.isArray(rows)) setServerHumLogs(rows);
+      })
+      .catch(() => {
+        if (active) setServerHumLogs([]);
+      });
+    return () => { active = false; };
+  }, [filter, isApiSession, app.session?.id, app.session?.email]);
 
   const liked = songsData.filter(song => likedIds.includes(song.id));
   const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').toLowerCase();
@@ -74,8 +83,8 @@ export function LibraryPage() {
   ];
 
   const openCreate = () => app.openDialog(app.session ? 'playlist-editor' : 'signin', { folderId: folderId || null });
-  const combinedHum = serverHumLogs.length
-    ? serverHumLogs.map(l => ({
+  const combinedHum = isApiSession
+    ? (serverHumLogs || []).map(l => ({
         id: l.id,
         trackId: l.track?.id,
         title: l.track?.title || 'Chưa nhận diện rõ',
@@ -287,7 +296,8 @@ export function LibraryPage() {
                     <div className="min-w-0 flex-1">
                       <p className="text-[14px] font-semibold truncate">{entry.title}</p>
                       <p className="text-[12px] text-sonara-secondary truncate">
-                        {entry.artist} · <span className="font-mono">Độ khớp {entry.confidence || 90}%</span>
+                        {entry.artist}
+                        {Number.isFinite(entry.confidence) && <span className="font-mono"> · Điểm tương đồng {entry.confidence}/100</span>}
                         {entry.matchOffsetMs ? ` · Đoạn ${formatTime(Math.round(entry.matchOffsetMs / 1000))}` : ''}
                       </p>
                     </div>
@@ -298,7 +308,7 @@ export function LibraryPage() {
                     )}
                     <button
                       type="button"
-                      onClick={() => { app.removeHumHistory(entry.id); setServerHumLogs(s => s.filter(x => x.id !== entry.id)); }}
+                      onClick={() => { app.removeHumHistory(entry.id); setServerHumLogs(s => Array.isArray(s) ? s.filter(x => x.id !== entry.id) : s); }}
                       className="ui-icon-button hover:text-sonara-error"
                       aria-label="Xóa lần hum này"
                     >

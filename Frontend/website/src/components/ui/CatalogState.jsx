@@ -1,5 +1,5 @@
 import React from 'react';
-import { useRemoteCatalogStore } from '../../store/useRemoteCatalogStore';
+import { useRemoteCatalogStore } from '../../context/useRemoteCatalogStore';
 import { EmptyState, LoadingState } from './Screen';
 
 export function CatalogState() {

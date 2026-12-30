@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { usePlayerStore } from '../store/usePlayerStore';
-import { useAppStore } from '../store/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
 import { playbackInterval } from '../utils/listeningActivity';
 
 export function useAudioEngine() {

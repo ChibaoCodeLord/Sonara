@@ -1,8 +1,8 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Pause, MoreHorizontal } from 'lucide-react';
-import { usePlayerStore } from '../../store/usePlayerStore';
-import { useAppStore } from '../../store/useAppStore';
+import { usePlayerStore } from '../../context/usePlayerStore';
+import { useAppStore } from '../../context/useAppStore';
 import { playableTrack, playbackLabel } from '../../utils/catalogEntities';
 
 export function YouTubeTrackCard({ track, tracks = [track], index = 0 }) {

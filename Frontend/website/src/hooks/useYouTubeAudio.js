@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { usePlayerStore } from '../store/usePlayerStore';
-import { useAppStore } from '../store/useAppStore';
-import { audioJob, forAudioPlayback } from '../utils/audioCatalog';
+import { usePlayerStore } from '../context/usePlayerStore';
+import { useAppStore } from '../context/useAppStore';
+import { audioJob, forAudioPlayback } from '../services/audioCatalogService';
 
 export function useYouTubeAudio() {
   const song = usePlayerStore(state => state.currentSong);

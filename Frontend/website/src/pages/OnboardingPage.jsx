@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Mic, Check, ArrowRight, ArrowLeft } from 'lucide-react';
 import { useCatalogEntities } from '../hooks/useCatalogEntities';
-import { useAppStore } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
-import { apiRequest } from '../utils/apiClient';
+import { useAppStore } from '../context/useAppStore';
+import { usePlayerStore } from '../context/usePlayerStore';
+import { apiRequest } from '../lib/apiClient';
 import { SonaraWordmark } from '../components/brand/SonaraLogo';
 import { makeTypoCover } from '../data/viSeedData';
 

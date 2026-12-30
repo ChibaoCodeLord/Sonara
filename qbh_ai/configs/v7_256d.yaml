@@ -1,0 +1,63 @@
+experiment_name: qbh_v7_256d_mb4096
+seed: 42
+device: auto
+
+audio:
+  sample_rate: 16000
+  chunk_seconds: 10.0
+  hop_seconds: 3.0
+  n_bins: 96
+  hop_size: 0.04
+  mean_size: 3
+  target_frames: 83
+
+model:
+  input_dim: 96
+  backbone_dim: 128
+  embedding_dim: 256
+  num_blocks: 6
+  attention_dim: 256
+  num_heads: 4
+  dropout: 0.1
+  num_subcenters: 3
+  arcface_scale: 32.0
+  arcface_margin: 0.25
+  num_prototypes: 4
+  lambda_grl: 0.2
+
+training:
+  epochs: 25
+  patience: 7
+  head_warmup_epochs: 3
+  freeze_blocks: 2
+  gradual_unfreeze_epoch: 4
+  songs_per_batch: 8
+  samples_per_song: 2
+  epoch_song_passes: 4
+  accumulation_steps: 4
+  lr_backbone: 1.0e-5
+  lr_heads: 1.0e-3
+  weight_decay: 0.01
+  grad_clip: 1.0
+  use_amp: true
+  ema_decay: 0.995
+  vocal_ratio: 0.65
+
+losses:
+  memory_capacity: 4096
+  margin: 0.20
+  mining_top_k: 5
+  global_triplet_weight: 1.0
+  supcon_weight: 0.35
+  supcon_temperature: 0.07
+  lat_weight: 1.0
+  sub_arcface_weight: 0.40
+  lac_weight: 0.25
+  grl_weight: 0.20
+  prototype_diversity_weight: 0.05
+
+retrieval:
+  csls_alpha: 0.45
+  csls_top_k_hub: 50
+  shortlist_top_k: 50
+  shingle_lengths: [4, 8]

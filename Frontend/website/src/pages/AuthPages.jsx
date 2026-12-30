@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, AlertTriangle } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../context/useAppStore';
 import { ThemeToggle } from '../components/ui/ThemeControl';
 import { SonaraWordmark } from '../components/brand/SonaraLogo';
 import { InlineFieldError } from '../components/ui/DesignPrimitives';
 import { makeTypoCover } from '../data/viSeedData';
+import { login as adminSessionLogin } from '../services/adminService';
 
 const posterCovers = [
   makeTypoCover('Đêm Sài Gòn', 'Sonara Chọn', '#243B4A'),
@@ -37,6 +38,8 @@ export function AuthPage({ mode = 'login' }) {
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [needs2fa, setNeeds2fa] = useState(false);
   const [name, setName] = useState('');
   const [agreedVoice, setAgreedVoice] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -68,7 +71,10 @@ export function AuthPage({ mode = 'login' }) {
     if (mode === 'signup' && name.trim().length < 2) {
       errs.name = 'Tên hiển thị cần ít nhất 2 ký tự.';
     }
-    if (mode !== 'forgot' && password.length < 8) {
+    if (mode === 'login' && needs2fa && !/^\d{6}$/.test(otp.trim())) {
+      errs.otp = 'Vui lòng nhập đúng mã xác thực 6 chữ số.';
+    }
+    if (mode !== 'forgot' && !needs2fa && password.length < 8) {
       errs.password = 'Mật khẩu cần ít nhất 8 ký tự.';
     }
     if (mode === 'signup' && !agreedVoice) {
@@ -93,32 +99,38 @@ export function AuthPage({ mode = 'login' }) {
     setBusy(true);
     try {
       if (mode === 'signup') {
-        try {
-          await signUpWithApi(name.trim(), email.trim(), password);
-        } catch (err) {
-          if (err.status && err.status !== 500 && err.status !== 502 && err.status !== 503 && err.status !== 404) {
-            throw err;
-          }
-          signInDemo(name.trim(), email.trim(), { onboarding_completed: false });
-        }
+        await signUpWithApi(name.trim(), email.trim(), password);
         setPassword('');
         navigate('/onboarding', { replace: true });
         return;
       }
 
-      try {
-        await signInWithApi(email.trim(), password);
-      } catch (err) {
-        if (err.status === 401 || err.status === 403 || err.status === 400) {
-          throw err;
-        }
-        signInDemo(email.split('@')[0], email.trim(), { onboarding_completed: true });
+      const res = await signInWithApi(email.trim(), password, needs2fa ? otp.trim() : undefined);
+      if (res?.requires_2fa) {
+        setNeeds2fa(true);
+        return;
       }
+      const signedInUser = res;
+
+      if (signedInUser?.role === 'admin') {
+        await adminSessionLogin(email.trim(), password, needs2fa ? otp.trim() : undefined);
+      }
+
       setPassword('');
+      setOtp('');
+      setNeeds2fa(false);
       const next = params.get('next');
-      navigate(next?.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true });
+      const safeNext = next?.startsWith('/') && !next.startsWith('//') ? next : null;
+      if (signedInUser?.role === 'admin') {
+        navigate(safeNext || '/admin', { replace: true });
+      } else {
+        navigate(safeNext && !safeNext.startsWith('/admin') ? safeNext : '/', { replace: true });
+      }
     } catch (err) {
-      setFormError(err.message || 'Không đăng nhập được. Vui lòng kiểm tra lại thông tin.');
+      const fallbackMsg = mode === 'signup'
+        ? 'Không thể tạo tài khoản lúc này. Vui lòng kiểm tra kết nối máy chủ.'
+        : 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại sau.';
+      setFormError(err?.isApiResponse ? (err.message || fallbackMsg) : fallbackMsg);
     } finally {
       setBusy(false);
     }
@@ -244,7 +256,7 @@ export function AuthPage({ mode = 'login' }) {
                   </label>
                 )}
 
-                {mode !== 'forgot' && (
+                {mode !== 'forgot' && !needs2fa && (
                   <label className="ui-label">
                     {mode === 'reset' ? 'Mật khẩu mới' : 'Mật khẩu'}
                     <div className="relative">
@@ -276,6 +288,32 @@ export function AuthPage({ mode = 'login' }) {
                         <p className="text-[11px] text-sonara-secondary">Độ mạnh mật khẩu: <strong>{strength.label}</strong></p>
                       </div>
                     )}
+                  </label>
+                )}
+
+                {mode === 'login' && needs2fa && (
+                  <label className="ui-label">
+                    Mã xác thực 2 lớp (6 số)
+                    <input
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      className="ui-field font-mono tracking-[0.25em] text-center"
+                      aria-invalid={!!fieldErrors.otp}
+                      value={otp}
+                      onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      autoFocus
+                    />
+                    <InlineFieldError message={fieldErrors.otp} />
+                    <button
+                      type="button"
+                      className="ui-text-link text-[12px] mt-1 self-start"
+                      onClick={() => { setNeeds2fa(false); setOtp(''); setFormError(''); }}
+                    >
+                      Đổi tài khoản khác
+                    </button>
                   </label>
                 )}
 
@@ -314,7 +352,7 @@ export function AuthPage({ mode = 'login' }) {
                   {busy
                     ? 'Đang xử lý…'
                     : mode === 'login'
-                    ? 'Đăng nhập'
+                    ? (needs2fa ? 'Xác nhận mã 2FA' : 'Đăng nhập')
                     : mode === 'signup'
                     ? 'Tạo tài khoản'
                     : mode === 'forgot'

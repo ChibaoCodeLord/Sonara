@@ -4,8 +4,8 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { playableTrack, playbackLabel } from '../../utils/catalogEntities';
-import { useAppStore } from '../../store/useAppStore';
-import { usePlayerStore } from '../../store/usePlayerStore';
+import { useAppStore } from '../../context/useAppStore';
+import { usePlayerStore } from '../../context/usePlayerStore';
 import { EqualizerBars } from './EqualizerBars';
 import { FloatingContextMenu } from './DesignPrimitives';
 import { formatTime } from '../../utils/formatters';

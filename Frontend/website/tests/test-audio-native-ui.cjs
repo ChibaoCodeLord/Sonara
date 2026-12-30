@@ -18,7 +18,7 @@ let browser;
     await page.addInitScript(() => { const RealAudio = window.Audio; window.Audio = function (...args) { const audio = new RealAudio(...args); window.__nativeAudio = audio; return audio; }; window.Audio.prototype = RealAudio.prototype; });
     await page.goto('http://127.0.0.1:5218/youtube?q=Come%20My%20Way');
     await page.getByRole('heading', { name: 'Nghe nhạc', exact: true }).waitFor();
-    await page.evaluate(async () => { window.__player = (await import('/src/store/usePlayerStore.js')).usePlayerStore; window.__remote = (await import('/src/store/useRemoteCatalogStore.js')).useRemoteCatalogStore; });
+    await page.evaluate(async () => { window.__player = (await import('/src/context/usePlayerStore.js')).usePlayerStore; window.__remote = (await import('/src/context/useRemoteCatalogStore.js')).useRemoteCatalogStore; });
     await page.waitForFunction(() => window.__remote.getState().status === 'ready');
     await page.getByRole('button', { name: 'Phát Come My Way', exact: true }).click();
     await page.waitForFunction(() => window.__nativeAudio && !window.__nativeAudio.paused && window.__nativeAudio.currentTime >= 2, null, { timeout: 90000 });

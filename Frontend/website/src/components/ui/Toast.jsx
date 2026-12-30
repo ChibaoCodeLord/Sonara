@@ -1,5 +1,5 @@
 import React from 'react';
-import { usePlayerStore } from '../../store/usePlayerStore';
+import { usePlayerStore } from '../../context/usePlayerStore';
 import { Sparkles } from 'lucide-react';
 
 export function Toast() {

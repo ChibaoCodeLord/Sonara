@@ -28,7 +28,7 @@ let browser;
     const visitLoaded = async route => {
       await page.goto(base+route);
       await page.waitForFunction(async () => {
-        const urls=performance.getEntriesByType('resource').map(e=>e.name).reverse().filter(u=>u.includes('/src/store/useRemoteCatalogStore.js'));
+        const urls=performance.getEntriesByType('resource').map(e=>e.name).reverse().filter(u=>u.includes('/src/context/useRemoteCatalogStore.js'));
         for(const url of urls){const state=(await import(url)).useRemoteCatalogStore.getState();if(state.status==='ready'&&state.tracks.length===601)return true;}
         return false;
       },null,{timeout:45000});

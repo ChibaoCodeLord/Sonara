@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qbh-ml"
+version = "0.1.0"
+description = "Query-by-Humming Deep Metric Learning (Conformer + Memory Bank + CSLS)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = [".", "src"]
+testpaths = ["tests"]

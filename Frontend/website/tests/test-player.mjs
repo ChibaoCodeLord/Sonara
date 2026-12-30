@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { usePlayerStore } from '../src/store/usePlayerStore.js';
+import { usePlayerStore } from '../src/context/usePlayerStore.js';
 import { songsData } from './fixtures/tracks.mjs';
 
 const initial = usePlayerStore.getState();

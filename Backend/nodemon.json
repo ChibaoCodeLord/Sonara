@@ -1,0 +1,11 @@
+{
+  "watch": ["src", "api"],
+  "ext": "js,mjs,cjs,json",
+  "ignore": [
+    "temp/**",
+    "uploads/**",
+    "node_modules/**",
+    "scripts/**",
+    "*.log"
+  ]
+}
