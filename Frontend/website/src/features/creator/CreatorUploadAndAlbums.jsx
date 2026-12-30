@@ -333,89 +333,368 @@ export function CreatorUpload() {
 
 export function CreatorAlbums() {
   const { activeArtist } = useCreatorCtx();
-  const [albums, setAlbums] = useState([
-    { id: 'alb_1', title: 'Phố Cũ Tháng Mười', album_type: 'album', total_tracks: 8, release_date: '2026-10-12' },
-    { id: 'alb_2', title: 'Góc Quán Quen', album_type: 'ep', total_tracks: 4, release_date: '2026-11-28' },
-  ]);
+  const [albums, setAlbums] = useState([]);
+  const [allTracks, setAllTracks] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [editingId, setEditingId] = useState(null);
   const [title, setTitle] = useState('');
   const [albumType, setAlbumType] = useState('single');
-  const [releaseDate, setReleaseDate] = useState('2026-12-20');
-  const [trackOrder, setTrackOrder] = useState([
-    { id: 't1', title: 'Nắng Có Mang Em Về' },
-    { id: 't2', title: 'Cà Phê Đá Không Đường' },
-    { id: 't3', title: 'Tín Hiệu Từ Tầng Thượng' },
-  ]);
+  const [releaseDate, setReleaseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [albumTrackIds, setAlbumTrackIds] = useState([]);
+  const [poolQuery, setPoolQuery] = useState('');
+  const [dragPayload, setDragPayload] = useState(null);
+  const [dropActive, setDropActive] = useState(false);
+  const [dropIndex, setDropIndex] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
-    apiRequest(`/creator/albums?artist_id=${activeArtist?.id || ''}`)
-      .then(rows => { if (Array.isArray(rows) && rows.length) setAlbums(rows); })
-      .catch(() => {});
-  }, [activeArtist?.id]);
-
-  const reorder = (from, to) => {
-    if (from === to) return;
-    const next = [...trackOrder];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    setTrackOrder(next);
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const qs = activeArtist?.id ? `artist_id=${encodeURIComponent(activeArtist.id)}` : '';
+      const [albumRows, trackRes] = await Promise.all([
+        apiRequest(`/creator/albums${qs ? '?' + qs : ''}`).catch(() => []),
+        apiRequest(`/creator/tracks?limit=100${qs ? '&' + qs : ''}`).catch(() => ({ tracks: [] })),
+      ]);
+      setAlbums(Array.isArray(albumRows) ? albumRows : []);
+      setAllTracks(Array.isArray(trackRes?.tracks) ? trackRes.tracks : []);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const createAlbum = async e => {
+  useEffect(() => {
+    loadData();
+  }, [activeArtist?.id]);
+
+  const trackById = React.useMemo(() => new Map(allTracks.map(t => [t.id, t])), [allTracks]);
+  const albumTracks = albumTrackIds.map(id => trackById.get(id)).filter(Boolean);
+  const availableTracks = allTracks.filter(
+    t => !albumTrackIds.includes(t.id) && t.title.toLowerCase().includes(poolQuery.trim().toLowerCase()),
+  );
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTitle('');
+    setAlbumType('single');
+    setReleaseDate(new Date().toISOString().slice(0, 10));
+    setAlbumTrackIds([]);
+    setStatusMsg('');
+    setErrorMsg('');
+  };
+
+  const selectAlbumToEdit = (album) => {
+    setEditingId(album.id);
+    setTitle(album.title || '');
+    setAlbumType(album.album_type || 'album');
+    setReleaseDate(album.release_date ? String(album.release_date).slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setAlbumTrackIds(Array.isArray(album.track_ids) ? album.track_ids : []);
+    setStatusMsg('');
+    setErrorMsg('');
+  };
+
+  const addTrackAt = (trackId, targetIdx = null) => {
+    if (!trackId || albumTrackIds.includes(trackId)) return;
+    setAlbumTrackIds(prev => {
+      const next = [...prev];
+      if (targetIdx === null || targetIdx < 0 || targetIdx >= next.length) next.push(trackId);
+      else next.splice(targetIdx, 0, trackId);
+      return next;
+    });
+  };
+
+  const removeTrack = (trackId) => {
+    setAlbumTrackIds(prev => prev.filter(id => id !== trackId));
+  };
+
+  const reorderTrack = (fromIdx, toIdx) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setAlbumTrackIds(prev => {
+      if (fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const parseDragData = (e) => {
+    try {
+      const raw = e.dataTransfer.getData('application/json') || e.dataTransfer.getData('text/plain');
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return dragPayload;
+  };
+
+  const handleDropOnZone = (e, targetIdx = null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseDragData(e);
+    setDropActive(false);
+    setDropIndex(null);
+    setDragPayload(null);
+    if (!payload) return;
+    if (payload.source === 'pool' && payload.trackId) {
+      addTrackAt(payload.trackId, targetIdx);
+    } else if (payload.source === 'album' && Number.isInteger(payload.index)) {
+      const dest = targetIdx === null ? albumTrackIds.length - 1 : targetIdx;
+      reorderTrack(payload.index, dest);
+    }
+  };
+
+  const saveAlbum = async e => {
     e.preventDefault();
     if (!title.trim()) return;
-    const item = { id: `alb_${Date.now()}`, title: title.trim(), album_type: albumType, total_tracks: trackOrder.length, release_date: releaseDate };
-    await apiRequest('/creator/albums', { method: 'POST', body: { ...item, artist_id: activeArtist?.id } }).catch(() => {});
-    setAlbums(prev => [item, ...prev]);
-    setTitle('');
+    setSaving(true);
+    setStatusMsg('');
+    setErrorMsg('');
+    try {
+      const body = {
+        title: title.trim(),
+        album_type: albumType,
+        release_date: releaseDate,
+        track_ids: albumTrackIds,
+        ...(activeArtist?.id ? { artist_id: activeArtist.id } : {}),
+      };
+      if (editingId) {
+        await apiRequest(`/creator/albums/${editingId}`, { method: 'PATCH', body });
+        setStatusMsg('Đã cập nhật bản phát hành.');
+      } else {
+        await apiRequest('/creator/albums', { method: 'POST', body });
+        setStatusMsg('Đã tạo bản phát hành mới.');
+        setTitle('');
+        setAlbumTrackIds([]);
+      }
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err?.message || 'Không thể lưu bản phát hành.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="max-w-[1320px] mx-auto space-y-6">
-      <h1 className="text-[24px] font-bold">Album, EP & Single</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[24px] font-bold">Album, EP & Single</h1>
+          <p className="text-[13px] text-sonara-secondary">Kéo thả các bài hát bạn quản lý vào bản phát hành và sắp xếp thứ tự phát.</p>
+        </div>
+        {editingId && (
+          <button type="button" onClick={resetForm} className="ui-button ui-button-secondary">
+            <Plus size={15} /> Tạo bản phát hành mới
+          </button>
+        )}
+      </div>
 
       <div className="grid lg:grid-cols-12 gap-5 items-start">
-        <form onSubmit={createAlbum} className="lg:col-span-5 ui-panel ui-form">
-          <h2 className="text-[16px] font-bold">Tạo bản phát hành mới</h2>
-          <label className="ui-label">Tên bản phát hành<input required className="ui-field" value={title} onChange={e => setTitle(e.target.value)} placeholder="VD: Đêm Sài Gòn" /></label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="ui-label">Loại<select className="ui-field" value={albumType} onChange={e => setAlbumType(e.target.value)}><option value="single">Single</option><option value="ep">EP</option><option value="album">Album</option></select></label>
-            <label className="ui-label">Ngày phát hành<input type="date" className="ui-field font-mono" value={releaseDate} onChange={e => setReleaseDate(e.target.value)} /></label>
+        <form onSubmit={saveAlbum} className="lg:col-span-8 ui-panel space-y-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[16px] font-bold">
+              {editingId ? 'Chỉnh sửa bản phát hành' : 'Tạo bản phát hành mới'}
+            </h2>
+            <span className="text-[12px] font-mono text-sonara-subtext">{albumTracks.length} bài đã chọn</span>
           </div>
-          <div className="space-y-1.5">
-            <span className="text-[12px] font-medium text-sonara-secondary">Kéo thả sắp xếp thứ tự bài hát</span>
-            <div className="border border-sonara-border rounded-[10px] divide-y divide-sonara-border">
-              {trackOrder.map((t, idx) => (
-                <div
-                  key={t.id}
-                  draggable
-                  onDragStart={e => e.dataTransfer.setData('text/plain', String(idx))}
-                  onDragOver={e => e.preventDefault()}
-                  onDrop={e => { e.preventDefault(); reorder(Number(e.dataTransfer.getData('text/plain')), idx); }}
-                  className="flex items-center gap-2 px-3 py-2 text-[13px] cursor-grab hover:bg-sonara-elevated"
-                >
-                  <GripVertical size={14} className="text-sonara-subtext" />
-                  <span className="font-mono text-sonara-subtext w-5">{idx + 1}.</span>
-                  <span className="truncate">{t.title}</span>
-                </div>
-              ))}
+
+          <div className="grid sm:grid-cols-3 gap-3">
+            <label className="ui-label sm:col-span-3">
+              Tên bản phát hành
+              <input required className="ui-field" value={title} onChange={e => setTitle(e.target.value)} placeholder="VD: Đêm Sài Gòn" />
+            </label>
+            <label className="ui-label">
+              Loại
+              <select className="ui-field" value={albumType} onChange={e => setAlbumType(e.target.value)}>
+                <option value="single">Single</option>
+                <option value="ep">EP</option>
+                <option value="album">Album</option>
+              </select>
+            </label>
+            <label className="ui-label sm:col-span-2">
+              Ngày phát hành
+              <input type="date" className="ui-field font-mono" value={releaseDate} onChange={e => setReleaseDate(e.target.value)} />
+            </label>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            {/* Left: Creator's real tracks pool */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-sonara-text">
+                  Kho bài hát của bạn ({availableTracks.length})
+                </span>
+                <span className="text-[11px] text-sonara-subtext">Kéo sang phải hoặc bấm +</span>
+              </div>
+              <input
+                className="ui-field text-[13px]"
+                value={poolQuery}
+                onChange={e => setPoolQuery(e.target.value)}
+                placeholder="Tìm bài hát của bạn…"
+              />
+              <div className="border border-sonara-border rounded-[10px] divide-y divide-sonara-border max-h-[320px] overflow-y-auto bg-sonara-surface/50">
+                {loading ? (
+                  <p className="p-4 text-[12px] text-sonara-subtext text-center">Đang tải danh sách bài hát…</p>
+                ) : availableTracks.length ? (
+                  availableTracks.map(t => (
+                    <div
+                      key={t.id}
+                      draggable
+                      onDragStart={e => {
+                        const payload = { source: 'pool', trackId: t.id };
+                        setDragPayload(payload);
+                        e.dataTransfer.effectAllowed = 'copyMove';
+                        e.dataTransfer.setData('application/json', JSON.stringify(payload));
+                        e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+                      }}
+                      onDragEnd={() => { setDragPayload(null); setDropActive(false); setDropIndex(null); }}
+                      className="flex items-center gap-2.5 px-3 py-2 text-[13px] cursor-grab active:cursor-grabbing hover:bg-sonara-elevated transition"
+                    >
+                      <GripVertical size={14} className="text-sonara-subtext shrink-0" />
+                      <img
+                        src={t.coverUrl || t.cover_url || makeTypoCover(t.title, 'Single')}
+                        onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = makeTypoCover(t.title, 'Single'); }}
+                        alt=""
+                        className="w-8 h-8 rounded object-cover shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{t.title}</p>
+                        <p className="text-[11px] text-sonara-subtext truncate">{t.genre || 'Chưa rõ thể loại'}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => addTrackAt(t.id)}
+                        className="ui-icon-button shrink-0"
+                        title="Thêm vào album"
+                        aria-label={`Thêm ${t.title} vào album`}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p className="p-4 text-[12px] text-sonara-subtext text-center">
+                    {allTracks.length === 0 ? 'Bạn chưa có bài hát nào. Hãy tải bài lên trước.' : 'Không còn bài hát phù hợp để thêm.'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Album tracklist dropzone */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-sonara-text">
+                  Danh sách bài trong bản phát hành ({albumTracks.length})
+                </span>
+                <span className="text-[11px] text-sonara-subtext">Thả vào đây & kéo để đổi thứ tự</span>
+              </div>
+              <div
+                onDragOver={e => { e.preventDefault(); setDropActive(true); }}
+                onDragLeave={e => { if (e.currentTarget === e.target) setDropActive(false); }}
+                onDrop={e => handleDropOnZone(e, null)}
+                className={`rounded-[10px] min-h-[364px] max-h-[364px] overflow-y-auto transition p-1.5 space-y-1.5 ${
+                  dropActive
+                    ? 'border-2 border-dashed border-[#E5383B] bg-[#E5383B]/10'
+                    : 'border border-dashed border-sonara-border bg-sonara-elevated/30'
+                }`}
+              >
+                {albumTracks.length ? (
+                  albumTracks.map((t, idx) => (
+                    <div
+                      key={t.id}
+                      draggable
+                      onDragStart={e => {
+                        const payload = { source: 'album', index: idx, trackId: t.id };
+                        setDragPayload(payload);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('application/json', JSON.stringify(payload));
+                        e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+                      }}
+                      onDragOver={e => { e.preventDefault(); e.stopPropagation(); setDropActive(true); setDropIndex(idx); }}
+                      onDrop={e => handleDropOnZone(e, idx)}
+                      onDragEnd={() => { setDragPayload(null); setDropActive(false); setDropIndex(null); }}
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-[8px] text-[13px] cursor-grab active:cursor-grabbing bg-sonara-surface border transition ${
+                        dropIndex === idx ? 'border-[#E5383B] ring-1 ring-[#E5383B]' : 'border-sonara-border hover:bg-sonara-elevated'
+                      }`}
+                    >
+                      <GripVertical size={14} className="text-sonara-subtext shrink-0" />
+                      <span className="font-mono text-[12px] text-sonara-subtext w-5 shrink-0">{idx + 1}.</span>
+                      <img
+                        src={t.coverUrl || t.cover_url || makeTypoCover(t.title, 'Single')}
+                        onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = makeTypoCover(t.title, 'Single'); }}
+                        alt=""
+                        className="w-8 h-8 rounded object-cover shrink-0"
+                      />
+                      <span className="truncate flex-1 font-medium">{t.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeTrack(t.id)}
+                        className="ui-icon-button shrink-0 text-sonara-subtext hover:text-sonara-error"
+                        title="Bỏ khỏi album"
+                        aria-label={`Bỏ ${t.title} khỏi album`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className="h-[340px] flex flex-col items-center justify-center text-center px-4 text-sonara-subtext text-[13px] gap-1.5">
+                    <Upload size={22} className="opacity-60" />
+                    <p className="font-medium text-sonara-secondary">Kéo thả bài hát từ cột bên trái vào đây</p>
+                    <p className="text-[12px]">Hoặc bấm nút + ở từng bài để thêm nhanh vào bản phát hành.</p>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-          <button type="submit" className="ui-button"><Plus size={15} /> Lưu bản phát hành</button>
+
+          {statusMsg && <p className="text-[13px] text-sonara-success">{statusMsg}</p>}
+          {errorMsg && <p className="text-[13px] text-sonara-error">{errorMsg}</p>}
+
+          <div className="flex flex-wrap gap-2.5">
+            <button type="submit" disabled={saving} className="ui-button">
+              <Plus size={15} /> {saving ? 'Đang lưu…' : editingId ? 'Lưu cập nhật' : 'Lưu bản phát hành'}
+            </button>
+            {editingId && (
+              <button type="button" onClick={resetForm} className="ui-button ui-button-secondary">
+                Hủy chỉnh sửa
+              </button>
+            )}
+          </div>
         </form>
 
-        <div className="lg:col-span-7 ui-panel space-y-3">
+        <div className="lg:col-span-4 ui-panel space-y-3">
           <h2 className="text-[16px] font-bold">Danh sách đã tạo ({albums.length})</h2>
-          <div className="divide-y divide-sonara-border">
-            {albums.map(a => (
-              <div key={a.id} className="flex items-center justify-between py-3">
-                <div>
-                  <p className="font-semibold text-[14px]">{a.title}</p>
-                  <p className="text-[12px] text-sonara-secondary uppercase font-mono">{a.album_type} · {a.total_tracks} bài</p>
-                </div>
-                <span className="font-mono text-[12px] text-sonara-subtext">{String(a.release_date || '').slice(0, 10)}</span>
-              </div>
-            ))}
-          </div>
+          {loading ? (
+            <p className="text-[13px] text-sonara-subtext py-3">Đang tải…</p>
+          ) : albums.length ? (
+            <div className="divide-y divide-sonara-border">
+              {albums.map(a => {
+                const isEditing = editingId === a.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => selectAlbumToEdit(a)}
+                    className={`w-full text-left flex items-center justify-between gap-2 py-3 px-2 rounded-[8px] transition ${
+                      isEditing ? 'bg-[#E5383B]/15 border border-[#E5383B]' : 'hover:bg-sonara-elevated/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[14px] truncate">{a.title}</p>
+                      <p className="text-[12px] text-sonara-secondary uppercase font-mono">
+                        {a.album_type} · {a.total_tracks || 0} bài
+                      </p>
+                    </div>
+                    <span className="font-mono text-[12px] text-sonara-subtext shrink-0">
+                      {String(a.release_date || '').slice(0, 10)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-[13px] text-sonara-subtext py-3">Chưa có bản phát hành nào. Hãy tạo bản đầu tiên ở bên trái.</p>
+          )}
         </div>
       </div>
     </div>

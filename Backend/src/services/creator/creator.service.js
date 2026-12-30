@@ -394,7 +394,26 @@ export async function creatorAlbums(user, query = {}) {
     ? { $or: [{ creator_id: user._id }, { artist_profile_id: artist._id }] }
     : { creator_id: user._id };
   const albums = await Album.find(filter).sort({ release_date: -1, _id: -1 }).lean();
-  return albums.map((a) => ({ ...a, id: String(a._id) }));
+  const albumIds = albums.map((a) => a._id);
+  const links = albumIds.length
+    ? await AlbumTrack.find({ album_id: { $in: albumIds } }).sort({ track_number: 1, _id: 1 }).lean()
+    : [];
+  const tracksByAlbum = new Map();
+  for (const link of links) {
+    const key = String(link.album_id);
+    if (!tracksByAlbum.has(key)) tracksByAlbum.set(key, []);
+    tracksByAlbum.get(key).push(String(link.track_id));
+  }
+  return albums.map((a) => {
+    const id = String(a._id);
+    const track_ids = tracksByAlbum.get(id) || [];
+    return {
+      ...a,
+      id,
+      track_ids,
+      total_tracks: track_ids.length || a.total_tracks || 0,
+    };
+  });
 }
 
 export async function saveCreatorAlbum(user, id, body = {}) {
