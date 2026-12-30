@@ -26,12 +26,8 @@ import '../../styles/admin.css';
 const groups = [
   ['TỔNG QUAN', [['', 'Tổng quan', LayoutDashboard]]],
   ['NỘI DUNG', [['tracks', 'Bài hát', Music2], ['artists', 'Nghệ sĩ', Users], ['albums', 'Album', Disc3], ['genres', 'Thể loại', Tags], ['home-layout', 'Trang chủ & Banner', LayoutTemplate]]],
-  ['CREATOR', [['creator-applications', 'Đơn đăng ký', UserCheck, 'pending_applications'], ['review-queue', 'Hàng đợi duyệt', ListChecks, 'review_queue'], ['creators', 'Danh sách Creator', Users]]],
-  ['KIỂM DUYỆT', [['reports', 'Báo cáo nội dung', Flag, 'pending_reports'], ['dmca', 'Khiếu nại DMCA', ShieldAlert, 'open_dmca']]],
-  ['NGƯỜI DÙNG', [['users', 'Người dùng', UserRound]]],
-  ['AI & DỮ LIỆU', [['hum', 'Hum Search', Mic], ['youtube-mp3', 'YouTube → MP3', SquarePlay], ['ingestion', 'Nguồn dữ liệu', Download], ['audio-health', 'Chất lượng audio', Activity]]],
-  ['KINH DOANH', [['business', 'Premium & Giao dịch', CreditCard]]],
-  ['HỆ THỐNG', [['audit-logs', 'Nhật ký thao tác', History], ['feature-flags', 'Cờ tính năng', ToggleLeft], ['admins', 'Quản trị viên (RBAC)', Shield], ['system', 'Trạng thái hệ thống', Settings]]],
+  ['CREATOR', [['review-queue', 'Hàng đợi duyệt', ListChecks, 'review_queue'], ['creators', 'Danh sách Creator', Users]]],
+  ['AI & DỮ LIỆU', [['hum', 'Hum Search', Mic]]],
 ];
 
 function CommandPalette({ open, onClose }) {
