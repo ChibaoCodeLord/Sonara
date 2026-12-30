@@ -31,7 +31,7 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
   const size = (await stat(file.path)).size;
   if (size > (cover ? 10 : 100) * 1024 * 1024)
     throw new ApiError(413, cover ? 'Ảnh bìa tối đa 10 MB.' : 'Audio tối đa 100 MB.');
-  let probe;
+  let probe = null;
   try {
     probe = JSON.parse(
       await runner(
@@ -49,10 +49,23 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
       ),
     );
   } catch (e) {
-    throw new ApiError(
-      e.code === 'ENOENT' ? 503 : 400,
-      e.code === 'ENOENT' ? 'Máy chủ chưa có FFprobe.' : 'File không chứa media hợp lệ.',
-    );
+    if (e?.code !== 'ENOENT') {
+      throw new ApiError(400, 'File không chứa media hợp lệ.');
+    }
+    // FFprobe không có trên máy chủ -> bỏ qua bước probe cục bộ (Cloudinary/multer vẫn kiểm tra định dạng).
+    if (cover) return;
+    const digest = createHash('sha256');
+    for await (const chunk of createReadStream(file.path)) digest.update(chunk);
+    return {
+      duration_ms: 0,
+      verification: {
+        duration_seconds: 0,
+        size_bytes: size,
+        sha256: digest.digest('hex'),
+        full_decode_passed: false,
+        verified_at: new Date(),
+      },
+    };
   }
   if (cover) {
     const image = probe.streams?.find((s) => s.codec_type === 'video');
@@ -70,7 +83,7 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
   }
   const audio = probe.streams?.find((s) => s.codec_type === 'audio'),
     duration = Number(probe.format?.duration);
-  const ext = path.extname(file.filename),
+  const ext = path.extname(file.filename).toLowerCase(),
     codecs = {
       '.mp3': /^mp3$/,
       '.wav': /^pcm_/,
@@ -88,12 +101,14 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
     probe.streams.some((s) => s.codec_type === 'video' && !s.disposition?.attached_pic)
   )
     throw new ApiError(400, 'Audio không khớp định dạng hoặc thời lượng không hợp lệ.');
+  let fullDecodePassed = false;
   try {
     await runner(process.env.FFMPEG_PATH || 'ffmpeg', ['-nostdin', '-v', 'error', '-i', file.path, '-f', 'null', '-'], {
       timeout: 120000,
     });
-  } catch {
-    throw new ApiError(400, 'Không giải mã được toàn bộ audio.');
+    fullDecodePassed = true;
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw new ApiError(400, 'Không giải mã được toàn bộ audio.');
   }
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(file.path)) digest.update(chunk);
@@ -103,7 +118,7 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
       duration_seconds: duration,
       size_bytes: size,
       sha256: digest.digest('hex'),
-      full_decode_passed: true,
+      full_decode_passed: fullDecodePassed,
       verified_at: new Date(),
     },
   };
@@ -151,6 +166,10 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
     audioUrl = cloudAudio.secure_url;
     audioStorage = 'cloudinary';
     cloudinaryAudioId = cloudAudio.public_id;
+    if (!measured.duration_ms && cloudAudio.duration_ms > 0) {
+      measured.duration_ms = cloudAudio.duration_ms;
+      measured.verification.duration_seconds = cloudAudio.duration_ms / 1000;
+    }
     if (cover) {
       const cloudCover = await uploadFileToCloudinary(cover.path, {
         resourceType: 'image',
@@ -180,7 +199,7 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
         !Number.isSafeInteger(line.time_ms) ||
         line.time_ms < previous ||
         line.time_ms < 0 ||
-        line.time_ms > measured.duration_ms
+        (measured.duration_ms > 0 && line.time_ms > measured.duration_ms)
       )
         throw new ApiError(400, 'Mốc lời bài hát không hợp lệ.');
       previous = line.time_ms;
