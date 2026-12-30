@@ -7,7 +7,7 @@ export async function activeCatalogSetting() {
   return CatalogSettings.findById('active').lean();
 }
 export function publicTrackFilter(setting, { fullAudioOnly = true } = {}) {
-  const local = { catalog_dataset: { $in: [null, ''] } };
+  const local = { catalog_dataset: { $in: [null, '', 'creator-studio', 'local-catalog'] } };
   return {
     status: 'active',
     deleted_at: null,
