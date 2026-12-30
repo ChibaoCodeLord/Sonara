@@ -80,6 +80,18 @@ export async function queryHumEngine(
   return response;
 }
 
+export async function humStatus() {
+  const health = await qbhFetch('/api/indexing-status', {}, 3000);
+  const index = health.data?.indexing;
+  return {
+    online: health.ok,
+    active: Boolean(index?.active),
+    failed: Boolean(index?.error),
+    done: Number(index?.done || 0),
+    total: Number(index?.total || 0),
+  };
+}
+
 export async function qbhHealth() {
   const [{ config, activeModel }, indexedTracks, totalTracks, health] = await Promise.all([
     getSystemHumContext(),
@@ -130,6 +142,7 @@ export async function searchHum(user, file, body = {}) {
     config.active_corpus || 'catalog',
   );
   if (!pyResp.ok) {
+    if (pyResp.status === 504) throw new ApiError(504, 'Nhận diện quá thời gian chờ. Hãy thử lại với đoạn ngắn hơn.');
     if ([400, 409].includes(pyResp.status)) {
       throw new ApiError(pyResp.status, pyResp.error || 'Không thể xử lý đoạn thu âm.');
     }
@@ -380,6 +393,10 @@ export async function resolveHumRanking(pyResult) {
       confidence: c.confidence,
       raw_score: Number(c.raw_score.toFixed(4)),
       match_offset_ms: c.match_offset_ms,
+      match_end_ms: Math.round(Number(c.source.match_end || 0) * 1000),
+      excerpt_url: c.source.excerpt_url?.startsWith('/clip/')
+        ? signHumAudioUrl('/api/v1/hum/proxy-audio?path=' + encodeURIComponent(c.source.excerpt_url), c.source.excerpt_url)
+        : null,
     };
   });
 

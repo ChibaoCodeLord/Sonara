@@ -74,7 +74,19 @@ export async function qbhFetch(urlPath, options = {}, timeoutMs = 6000, baseUrl 
     }
     return { ok: resp.ok, status: resp.status, response: resp };
   } catch (err) {
-    return { ok: false, status: 503, error: err?.message || 'QBH Python engine chưa chạy' };
+    const code = err?.cause?.code || err?.code || '';
+    const msg = String(err?.message || '');
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') {
+      return { ok: false, status: 504, error: 'AI QBH Engine phản hồi quá thời gian chờ. Vui lòng thử lại hoặc rút ngắn đoạn thu.' };
+    }
+    if (code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'ENOTFOUND' || msg === 'fetch failed') {
+      return {
+        ok: false,
+        status: 503,
+        error: `Không kết nối được tới AI QBH Engine (${baseUrl}) — dịch vụ đang khởi động hoặc chưa chạy. Vui lòng đợi vài giây rồi thử lại.`,
+      };
+    }
+    return { ok: false, status: 503, error: msg || 'QBH Python engine chưa chạy.' };
   }
 }
 

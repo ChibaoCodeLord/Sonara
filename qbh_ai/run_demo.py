@@ -37,7 +37,15 @@ def main():
         args.checkpoint=DATA_ROOT/'checkpoints/qbh_final_v6_2_best.pth'
     try:
         from src.retrieval.engine import DemoEngine
-        engine=DemoEngine(args.checkpoint,args.device,'embedding' if args.prepare_cnn or args.prepare_index else args.search_mode,args.stem_root,args.feedback_dir,corpus_source=args.corpus)
+        engine=DemoEngine(
+            args.checkpoint,
+            args.device,
+            'embedding' if args.prepare_cnn or args.prepare_index else args.search_mode,
+            args.stem_root,
+            args.feedback_dir,
+            corpus_source=args.corpus,
+            defer_rebuild=not (args.prepare_cnn or args.prepare_index),
+        )
     except ImportError as error:
         raise SystemExit('Thiếu thư viện. Chạy scripts/Install_Dependencies.bat trước. Chi tiết: '+str(error))
     if args.prepare_index:
@@ -227,7 +235,13 @@ def main():
                         expected=self.headers.get('X-Expected-Checkpoint')
                         corpus=self.headers.get('X-Expected-Corpus')
                         revision=self.headers.get('X-Expected-Index')
-                        if (engine._bg_thread and engine._bg_thread.is_alive()) or engine.indexing_status.get('error') or (revision and revision!=engine.info.get('index_revision')) or engine.indexing_status.get('active') or (expected and expected!=engine.checkpoint.name) or (corpus and corpus!=engine.corpus_source):
+                        idx_st=engine.indexing_status or {}
+                        if idx_st.get('active') or (engine._bg_thread and engine._bg_thread.is_alive()):
+                            done=int(idx_st.get('done') or 0)
+                            total=int(idx_st.get('total') or 0)
+                            pct=int(idx_st.get('percent') or 0)
+                            return self.send({'error':f'AI QBH Engine đang nạp chỉ mục ({done}/{total} bài · {pct}%). Vui lòng đợi vài giây rồi thử lại.'},409)
+                        if idx_st.get('error') or (revision and revision!=engine.info.get('index_revision')) or (expected and expected!=engine.checkpoint.name) or (corpus and corpus!=engine.corpus_source):
                             return self.send({'error':'Engine chưa sẵn sàng với model và kho đã chọn.'},409)
                     if path=='/api/search':
                         try:options=json.loads(self.headers.get('X-Query-Options','null'))

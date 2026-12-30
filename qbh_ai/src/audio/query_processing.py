@@ -2,10 +2,11 @@
 from src.config import paths as _paths
 import numpy as np
 import librosa
+from scipy.ndimage import median_filter, uniform_filter1d
 from scipy.signal import butter, sosfiltfilt
 
 SAMPLE_RATE = 16000
-VERSION = 'query_dsp_v1'
+VERSION = 'query_dsp_v2'
 DEFAULT_OPTIONS = {'trim_silence': False, 'bandpass': False, 'noise_reduction': 0.0}
 
 
@@ -40,35 +41,30 @@ def process_query(y, options=None):
     strength = options['noise_reduction']
     noise_reduction_db = 0.0
     if strength:
-        # Adaptive spectral subtraction: preserve vocal harmonics on clean recordings (SNR >= 28 dB).
         spectrum = librosa.stft(result, n_fft=1024, hop_length=256)
         power = np.abs(spectrum) ** 2
         energy = power.mean(axis=0)
-        quiet = energy <= np.quantile(energy, .15)
-        quiet_before = float(np.mean(energy[quiet])) if np.any(quiet) else 0.0
-        speech_ref = float(np.quantile(energy, .90)) if len(energy) else 0.0
-        snr_db = 10.0 * float(np.log10(max(speech_ref, 1e-12) / max(quiet_before, 1e-12))) if quiet_before > 1e-12 else 60.0
-        if snr_db >= 28.0:
-            eff_strength = 0.0
-        elif snr_db >= 22.0:
-            eff_strength = strength * ((28.0 - snr_db) / 6.0)
-        else:
-            eff_strength = strength
-
-        if eff_strength > 0.02:
-            noise = np.median(power[:, quiet], axis=1, keepdims=True)
-            floor_amp = 0.25 if eff_strength <= 0.5 else max(0.12, 0.25 - 0.30 * (eff_strength - 0.5))
-            gain = np.sqrt(np.clip(1 - eff_strength * noise / np.maximum(power, 1e-12), floor_amp ** 2, 1))
+        # Exclude digitally muted frames from the background estimate.
+        audible = energy > max(float(energy.max()) * 1e-8, 1e-12)
+        if audible.any():
+            quiet = audible & (energy <= np.quantile(energy[audible], .15))
+            # A steady hum can occupy even the quietest frames. Limit the
+            # estimated floor at narrow harmonic peaks using nearby bins.
+            background = np.median(power[:, quiet], axis=1, keepdims=True)
+            nearby = median_filter(background, size=(9, 1), mode='reflect')
+            noise = np.minimum(background, 4 * nearby)
+            smooth_power = uniform_filter1d(power, size=5, axis=1, mode='nearest')
+            ratio = noise / np.maximum(smooth_power, 1e-12)
+            gain = np.maximum(0.1, 1 / (1 + 3 * strength * ratio))
+            gain = uniform_filter1d(gain, size=3, axis=1, mode='nearest')
             denoised_spec = spectrum * gain
-            if quiet_before > 1e-12:
-                quiet_after = float(np.mean((np.abs(denoised_spec[:, quiet]) ** 2).mean(axis=0)))
-                noise_reduction_db = round(max(0.0, 10.0 * float(np.log10(quiet_before / max(quiet_after, 1e-12)))), 2)
+            quiet_before = float(energy[quiet].mean())
+            quiet_after = float(np.mean(np.abs(denoised_spec[:, quiet]) ** 2))
+            noise_reduction_db = round(max(0.0, 10 * np.log10(quiet_before / max(quiet_after, 1e-12))), 2)
             result = librosa.istft(denoised_spec, hop_length=256, length=len(result)).astype(np.float32)
-            applied_filters.append(f'Giảm nhiễu nền thích ứng ({eff_strength:.2g}, -{noise_reduction_db:.1f} dB)')
-            if eff_strength > 0.5:
-                warnings.append('Giảm nhiễu phổ mức cao có thể làm mảnh họa âm; hãy nghe lại so với bản gốc.')
-        else:
-            applied_filters.append(f'Giảm nhiễu nền: tự bỏ qua (bản thu sạch, SNR ~{snr_db:.0f} dB)')
+            applied_filters.append(f'Giảm nhiễu mức {strength:g} (khung yên giảm {noise_reduction_db:.1f} dB)')
+            if strength > 0.5:
+                warnings.append('Giảm nhiễu mạnh có thể làm mờ họa âm. Hãy nghe lại để chọn mức phù hợp.')
     offset, end = 0, len(result)
     if options['trim_silence']:
         # Trim edges only, preserving rhythm and pauses inside the hummed phrase.

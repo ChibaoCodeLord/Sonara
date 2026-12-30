@@ -78,8 +78,7 @@ function RecordedAudioPreview({ recordedAudioUrl, processedAudioUrl, queryProces
 }
 
 export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUploadFile, onNoMatch }) {
-  const playSong = usePlayerStore(s => s.playSong);
-  const seekTo = usePlayerStore(s => s.seekTo);
+  const [preview, setPreview] = useState(null);
   const toggleHumModal = usePlayerStore(s => s.toggleHumModal);
   const setToast = usePlayerStore(s => s.setToast);
   const addHumEntry = useAppStore(s => s.addHumHistory);
@@ -152,16 +151,28 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
   }
 
   const playFromMatchedSegment = (track) => {
-    if (!playableTrack(track)) {
-      setToast('Bài này chỉ có thông tin metadata trong catalog.');
+    if (!track.excerpt_url && (!playableTrack(track) || !track.audioUrl)) {
+      setToast('Chưa có âm thanh để nghe thử.');
       return;
     }
-    playSong(track);
-    const offsetSec = Math.max(0, Math.round((track.match_offset_ms ?? 0) / 1000));
-    if (offsetSec > 0) {
-      setTimeout(() => seekTo(offsetSec), 250);
-    }
-    toggleHumModal(false);
+    setPreview(current => current === track ? null : track);
+  };
+
+  const renderPreview = (track) => {
+    if (preview !== track) return null;
+    const start = Math.max(0, (track.match_offset_ms ?? 0) / 1000);
+    const end = track.match_end_ms / 1000 > start ? track.match_end_ms / 1000 : start + 10;
+    const url = track.excerpt_url || track.audioUrl + '#t=' + start + ',' + end;
+    return (
+      <div className="w-full space-y-2 rounded-[10px] bg-sonara-elevated p-3">
+        <p className="text-[13px] text-sonara-secondary">
+          Đoạn khớp {formatTime(Math.round(start))} – {formatTime(Math.round(end))}
+        </p>
+        <audio autoPlay controls src={url} className="w-full h-9"
+          aria-label={'Đoạn khớp của ' + track.title}
+          onError={() => setToast('Không phát được đoạn khớp. Vui lòng thử lại.')} />
+      </div>
+    );
   };
 
   const sendFeedback = async (value) => {
@@ -181,7 +192,12 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
   };
 
   return (
-    <div className="space-y-4 py-2">
+    <div className="space-y-4 py-2" onPlayCapture={event => {
+      usePlayerStore.getState().pause();
+      event.currentTarget.querySelectorAll('audio').forEach(audio => {
+        if (audio !== event.target) audio.pause();
+      });
+    }}>
       {result?.engine_used === false && (
         <div className="px-3 py-2 rounded-[8px] border border-amber-500/40 bg-amber-500/10 text-[12px] text-amber-200">
           Đang hiển thị gợi ý dự phòng (AI QBH Engine chưa sẵn sàng{result?.fallback_reason ? `: ${result.fallback_reason}` : ''}) — không phải kết quả đối sánh giai điệu thực tế.
@@ -240,7 +256,7 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
             onClick={() => playFromMatchedSegment(best)}
           >
             <Play size={16} strokeWidth={1.5} fill="currentColor" />
-            Phát từ đoạn khớp ({formatTime(Math.round((best.match_offset_ms ?? 0) / 1000))})
+            {preview === best ? 'Đóng đoạn khớp' : 'Nghe đoạn khớp'}
           </button>
           <button type="button" className="ui-button ui-button-secondary" onClick={onReRecord}>
             <RotateCcw size={15} strokeWidth={1.5} /> Hum lại
@@ -251,6 +267,8 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
             </button>
           )}
         </div>
+
+        {renderPreview(best)}
 
         {/* Light, non-intrusive feedback */}
         <div className="flex items-center justify-between gap-2 pt-3 border-t border-sonara-border text-[12px] text-sonara-secondary">
@@ -315,7 +333,7 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
 
           <div className="rounded-[10px] border border-sonara-border divide-y divide-sonara-border bg-sonara-surface max-h-80 overflow-y-auto">
             {visibleAlternatives.map((item, idx) => (
-              <div key={`${item.id}_${idx}`} className="flex items-center gap-3 p-2.5 hover:bg-sonara-elevated transition-colors">
+              <div key={`${item.id}_${idx}`} className="flex flex-wrap items-center gap-3 p-2.5 hover:bg-sonara-elevated transition-colors">
                 <span className="w-6 text-center font-mono text-[11px] font-semibold text-sonara-subtext shrink-0">
                   #{idx + 2}
                 </span>
@@ -352,12 +370,13 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
                 )}
                 <button
                   type="button"
-                  aria-label={`Phát ${item.title}`}
+                  aria-label={(preview === item ? 'Đóng đoạn khớp ' : 'Nghe đoạn khớp ') + item.title}
                   onClick={() => playFromMatchedSegment(item)}
                   className="ui-icon-button"
                 >
-                  <Play size={15} strokeWidth={1.5} />
+                  {preview === item ? <X size={15} /> : <Play size={15} strokeWidth={1.5} />}
                 </button>
+                {renderPreview(item)}
               </div>
             ))}
           </div>

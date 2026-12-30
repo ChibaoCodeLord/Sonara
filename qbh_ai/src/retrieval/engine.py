@@ -196,11 +196,66 @@ def _v8_score_pair(q_global,q_local,ref_global,ref_local,ref_starts,ref_duration
         q_chunk=int(qi_g)
     return v8_sota,diag_shingle,fused_diag,q85,global_max,match_start,q_chunk
 
+_FILE_HASH_LOCK = threading.Lock()
+_FILE_HASH_MAP = None
+_FILE_HASH_DIRTY = False
+
+
+def _file_hash_cache_path():
+    return DATA_ROOT / '.cache' / 'file_hashes_v1.json'
+
+
+def _load_file_hash_map():
+    global _FILE_HASH_MAP
+    if _FILE_HASH_MAP is not None:
+        return _FILE_HASH_MAP
+    path = _file_hash_cache_path()
+    loaded = {}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                loaded = raw
+        except Exception:
+            loaded = {}
+    _FILE_HASH_MAP = loaded
+    return _FILE_HASH_MAP
+
+
+def flush_file_hash_cache():
+    global _FILE_HASH_DIRTY
+    with _FILE_HASH_LOCK:
+        if not _FILE_HASH_DIRTY or _FILE_HASH_MAP is None:
+            return
+        cache_path = _file_hash_cache_path()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(_FILE_HASH_MAP, ensure_ascii=False), encoding='utf-8')
+        tmp.replace(cache_path)
+        _FILE_HASH_DIRTY = False
+
+
 def file_hash(path):
-    digest=hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for block in iter(lambda:stream.read(1024*1024),b''):digest.update(block)
-    return digest.hexdigest()
+    global _FILE_HASH_DIRTY
+    p = Path(path).resolve()
+    st = p.stat()
+    key = str(p)
+    sig = [int(st.st_size), int(st.st_mtime_ns)]
+    with _FILE_HASH_LOCK:
+        cache = _load_file_hash_map()
+        hit = cache.get(key)
+        if isinstance(hit, list) and len(hit) == 3 and hit[0] == sig[0] and hit[1] == sig[1] and isinstance(hit[2], str):
+            return hit[2]
+    digest = hashlib.sha256()
+    with p.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    hex_val = digest.hexdigest()
+    with _FILE_HASH_LOCK:
+        cache = _load_file_hash_map()
+        cache[key] = [sig[0], sig[1], hex_val]
+        _FILE_HASH_DIRTY = True
+    return hex_val
 
 def digest_json(value):return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
@@ -476,8 +531,16 @@ class DemoEngine:
 
     def extract_v8(self,y,pitch_shifts=(0,)):
         base_cqts,starts=self.extract_cqts(y)
+        shifts = tuple(int(sh) for sh in pitch_shifts)
+        if self.device.type == 'cuda' and len(shifts) > 1:
+            # Shift-major order keeps each variant's consecutive windows together.
+            windows = [c for sh in shifts for c in _shift_cqt_semitones(base_cqts, sh)]
+            global_feats, local_feats = self.encode_cqt_list(windows)
+            global_groups = np.split(global_feats, len(shifts))
+            local_groups = np.split(local_feats.astype(np.float32), len(shifts))
+            return dict(zip(shifts, zip(global_groups, local_groups))), starts
         out={}
-        for sh in pitch_shifts:
+        for sh in shifts:
             shifted=_shift_cqt_semitones(base_cqts,int(sh))
             g_np,l_np=self.encode_cqt_list(shifted)
             out[int(sh)]=(g_np,l_np.astype(np.float32))
@@ -886,6 +949,7 @@ class DemoEngine:
                 self._bg_thread.join(timeout=1.5)
             self._rebuild_cancel=threading.Event()
             cancel=self._rebuild_cancel
+            self.indexing_status={'active':True,'phase':'preparing','corpus_source':target,'done':0,'total':0,'percent':0,'error':None}
             same_corpus=(target==self.corpus_source)
             self.corpus_source=target
             self.info['corpus_source']=target
@@ -921,6 +985,7 @@ class DemoEngine:
                 {'chunks':len(song['starts'])} for song in self.songs.values()]
 
     def save_index(self):
+        flush_file_hash_cache()
         self.info['index_revision']=digest_json(sorted(
             (sid, song.get('catalog_track_id') or '', song['path'].name, song.get('vocal_sha256') or '')
             for sid,song in self.songs.items()

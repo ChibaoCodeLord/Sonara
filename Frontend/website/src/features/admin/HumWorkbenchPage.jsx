@@ -68,8 +68,9 @@ function encodeWavBlob(frames, sampleRate) {
 /* ============================================================================
  * TAB 1: PHÒNG LAB TEST HUMMING (GIAO DIỆN TỪ WEB DEMO ĐỒNG BỘ SONARA ADMIN)
  * ========================================================================== */
-function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
+function HumDemoLab({ modelsData, statsData, engineOnline, indexingStatus, onReloadAll, onGoIndexing }) {
   const notice = useNotice();
+  const unavailable = !engineOnline || indexingStatus?.active || Boolean(indexingStatus?.error);
   const [queryBlob, setQueryBlob] = useState(null);
   const [queryUrl, setQueryUrl] = useState('');
   const [queryName, setQueryName] = useState('');
@@ -279,7 +280,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   };
 
   const runSearch = async (cascadeK = labCascadeK) => {
-    if (!queryBlob || busy || recording) return;
+    if (unavailable || !queryBlob || busy || recording) return;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
@@ -328,7 +329,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
   };
 
   const runSelfTest = async () => {
-    if (busy || recording) return;
+    if (unavailable || busy || recording) return;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
@@ -603,13 +604,30 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
             </div>
           </details>
 
+          {!engineOnline && (
+            <div className="ad-hum-status" role="status">
+              <Loader2 size={14} className="ad-hum-spin" />
+              <span>AI QBH Engine đang khởi động (nạp model &amp; chỉ mục)… Hệ thống sẽ tự kết nối lại ngay khi sẵn sàng.</span>
+            </div>
+          )}
+
+          {engineOnline && indexingStatus?.active && (
+            <div className="ad-hum-status" role="status">
+              <Loader2 size={14} className="ad-hum-spin" />
+              <span>Đang nạp chỉ mục {indexingStatus.done ?? 0}/{indexingStatus.total ?? 0} bài ({indexingStatus.percent ?? 0}%)… Có thể tìm ngay sau khi hoàn tất.</span>
+            </div>
+          )}
+
+          {engineOnline && indexingStatus?.error && (
+            <div role="alert">Lỗi nạp chỉ mục. {indexingStatus.error}</div>
+          )}
           {/* Action Row */}
           <div className="ad-actions">
-            <Button variant="primary" disabled={!queryBlob || busy || recording} onClick={() => runSearch()}>
+            <Button variant="primary" disabled={unavailable || !queryBlob || busy || recording} onClick={() => runSearch()}>
               {searching ? <Loader2 size={15} className="ad-hum-spin" /> : <Search size={15} />}
               {searching ? `Đang đối chiếu… (${searchElapsed.toFixed(1)}s)` : 'Tìm trong thư viện'}
             </Button>
-            <Button disabled={busy || recording} onClick={runSelfTest}>
+            <Button disabled={unavailable || busy || recording} onClick={runSelfTest}>
               {searching ? <Loader2 size={15} className="ad-hum-spin" /> : <Play size={15} />} Self-test bằng MP3 gốc
             </Button>
           </div>
@@ -626,9 +644,9 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
       <Panel
         title="02 / Kết quả đối chiếu & Chẩn đoán"
         subtitle={
-          modelsData?.engine_online
-            ? `Python QBH (${modelsData.engine_state?.model?.label || selectedModelCode}) · Kho ${corpusSource === 'catalog' ? 'Catalog DB MongoDB' : 'MP3 Demo'}`
-            : `Chế độ dự phòng (Python QBH đang offline) · Kho ${corpusSource === 'catalog' ? 'Catalog DB MongoDB' : 'MP3 Demo'}`
+          engineOnline
+            ? `Python QBH (${modelsData?.engine_state?.model?.label || selectedModelCode}) · Kho ${corpusSource === 'catalog' ? 'Catalog DB MongoDB' : 'MP3 Demo'}`
+            : `AI QBH Engine đang khởi động · Kho ${corpusSource === 'catalog' ? 'Catalog DB MongoDB' : 'MP3 Demo'}`
         }
         actions={
           result?.latency && (
@@ -638,9 +656,9 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
           )
         }
       >
-        {modelsData?.engine_indexing?.active && (
+        {indexingStatus?.active && (
           <div className="ad-hum-note-banner" style={{ marginBottom: 12 }}>
-            Python QBH đang lập chỉ mục nền trên CPU ({modelsData.engine_indexing.done}/{modelsData.engine_indexing.total} · {modelsData.engine_indexing.current}).
+            Python QBH đang lập chỉ mục nền trên CPU ({indexingStatus.done}/{indexingStatus.total} · {indexingStatus.current}).
           </div>
         )}
         {searching ? (
@@ -657,8 +675,8 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
               <div className="ad-hum-slow-hint">
                 <AlertTriangle size={14} />
                 <span>
-                  {modelsData?.engine_indexing?.active
-                    ? `Engine đang lập chỉ mục nền (${modelsData.engine_indexing.done}/${modelsData.engine_indexing.total} bài). Bạn có thể đợi thêm hoặc hủy tìm.`
+                  {indexingStatus?.active
+                    ? `Engine đang lập chỉ mục nền (${indexingStatus.done}/${indexingStatus.total} bài). Bạn có thể đợi thêm hoặc hủy tìm.`
                     : 'Đang mất lâu hơn bình thường (có thể do trích cache F0 lần đầu cho bài mới hoặc GPU đang bận). Bạn có thể đợi thêm hoặc bấm Hủy tìm.'}
                 </span>
               </div>
@@ -903,7 +921,7 @@ function HumDemoLab({ modelsData, statsData, onReloadAll, onGoIndexing }) {
                 </Button>
               )}
               {canRetryK40 && (
-                <Button onClick={() => runSearch(40)} disabled={busy}>
+                <Button onClick={() => runSearch(40)} disabled={unavailable || busy}>
                   <RotateCcw size={14} /> Chưa thấy bài đúng? Tìm lại với K = 40
                 </Button>
               )}
@@ -2448,6 +2466,7 @@ export function HumWorkbenchPage() {
   const [pollTick, setPollTick] = useState(0);
   const [poolRefreshKey, setPoolRefreshKey] = useState(0);
   const prevActiveRef = useRef(false);
+  const prevOnlineRef = useRef(null);
   const pollingRef = useRef(false);
   const pollTimerRef = useRef(null);
   const statsState = useResource('/admin/hum/status');
@@ -2475,12 +2494,15 @@ export function HumWorkbenchPage() {
       const res = await api('/admin/hum/indexing-status');
       setLiveIndexing(res);
       const nowActive = Boolean(res?.indexing?.active);
-      if (prevActiveRef.current && !nowActive) {
+      const nowOnline = Boolean(res?.engine_online);
+      const flippedOnline = prevOnlineRef.current === false && nowOnline;
+      if ((prevActiveRef.current && !nowActive) || flippedOnline) {
         reloadStats();
         reloadModels();
         setPoolRefreshKey(k => k + 1);
       }
       prevActiveRef.current = nowActive;
+      prevOnlineRef.current = nowOnline;
       return nowActive;
     } catch {
       return false;
@@ -2494,12 +2516,12 @@ export function HumWorkbenchPage() {
   }, [pollTick, pollIndexingStatus]);
 
   useEffect(() => {
-    if (!isEmbeddingActive && !m?.engine_indexing?.active) return undefined;
+    const delayMs = !effectiveOnline ? 3000 : isEmbeddingActive ? 2000 : 10000;
     const id = setInterval(() => {
       void pollIndexingStatus();
-    }, 2000);
+    }, delayMs);
     return () => clearInterval(id);
-  }, [isEmbeddingActive, m?.engine_indexing?.active, pollIndexingStatus]);
+  }, [isEmbeddingActive, effectiveOnline, pollIndexingStatus]);
 
   useEffect(() => () => {
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
@@ -2599,6 +2621,8 @@ export function HumWorkbenchPage() {
         <HumDemoLab
           modelsData={m}
           statsData={d}
+          engineOnline={effectiveOnline}
+          indexingStatus={effectiveIndexing}
           onReloadAll={reloadAll}
           onGoIndexing={(src) => { setIndexingSourceHint(src); setTab('indexing'); }}
         />

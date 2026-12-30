@@ -11,6 +11,8 @@ import * as hum from '../services/hum/hum.service.js';
 
 const router = Router();
 
+router.get('/status', respond(() => hum.humStatus()));
+
 router.get(
   '/health',
   respond(() => hum.qbhHealth()),
@@ -19,7 +21,7 @@ router.get(
   '/proxy-audio',
   asyncHandler(async (req, res) => {
     const safePath = String(req.query.path || '');
-    if (!safePath.startsWith('/query-preview/')) {
+    if (!safePath.startsWith('/query-preview/') && !safePath.startsWith('/clip/')) {
       throw new ApiError(400, 'Đường dẫn nghe lại không hợp lệ.');
     }
     if (!verifyHumAudioSignature(safePath, req.query.exp, req.query.sig)) {
