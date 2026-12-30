@@ -79,6 +79,7 @@ function RecordedAudioPreview({ recordedAudioUrl, processedAudioUrl, queryProces
 
 export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUploadFile, onNoMatch }) {
   const [preview, setPreview] = useState(null);
+  const [previewFallback, setPreviewFallback] = useState(false);
   const toggleHumModal = usePlayerStore(s => s.toggleHumModal);
   const setToast = usePlayerStore(s => s.setToast);
   const addHumEntry = useAppStore(s => s.addHumHistory);
@@ -155,6 +156,7 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
       setToast('Chưa có âm thanh để nghe thử.');
       return;
     }
+    setPreviewFallback(false);
     setPreview(current => current === track ? null : track);
   };
 
@@ -162,15 +164,30 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
     if (preview !== track) return null;
     const start = Math.max(0, (track.match_offset_ms ?? 0) / 1000);
     const end = track.match_end_ms / 1000 > start ? track.match_end_ms / 1000 : start + 10;
-    const url = track.excerpt_url || track.audioUrl + '#t=' + start + ',' + end;
+    const fullUrl = track.audioUrl ? `${track.audioUrl}#t=${start},${end}` : '';
+    const usingExcerpt = Boolean(track.excerpt_url) && !previewFallback;
+    const url = usingExcerpt ? track.excerpt_url : fullUrl;
+    if (!url) return null;
     return (
       <div className="w-full space-y-2 rounded-[10px] bg-sonara-elevated p-3">
         <p className="text-[13px] text-sonara-secondary">
           Đoạn khớp {formatTime(Math.round(start))} – {formatTime(Math.round(end))}
         </p>
-        <audio autoPlay controls src={url} className="w-full h-9"
+        <audio
+          key={url}
+          autoPlay
+          controls
+          src={url}
+          className="w-full h-9"
           aria-label={'Đoạn khớp của ' + track.title}
-          onError={() => setToast('Không phát được đoạn khớp. Vui lòng thử lại.')} />
+          onError={() => {
+            if (usingExcerpt && fullUrl) {
+              setPreviewFallback(true);
+            } else {
+              setToast('Không phát được đoạn khớp. Vui lòng thử lại.');
+            }
+          }}
+        />
       </div>
     );
   };
