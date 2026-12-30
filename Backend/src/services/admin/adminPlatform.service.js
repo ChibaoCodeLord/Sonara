@@ -225,16 +225,78 @@ export async function reviewQueue(query = {}) {
   const status = query.review_status
     ? choice(query.review_status, 'review_status', ['PENDING_REVIEW', 'REJECTED', 'PUBLISHED', 'DRAFT'])
     : 'PENDING_REVIEW';
-  const rows = await Track.find({ review_status: status })
-    .populate('creator_id', 'display_name email')
-    .sort({ imported_at: -1, _id: -1 })
-    .limit(100)
-    .lean();
+  const rawLimit = Number(query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(Math.floor(rawLimit), 100)
+    : status === 'PUBLISHED'
+      ? 10
+      : 100;
+
+  let rows = [];
+  const reviewedAtById = new Map();
+
+  if (status === 'PUBLISHED') {
+    const logs = await AdminAuditLog.find({ action: 'TRACK_REVIEW_APPROVE', target_type: 'track' })
+      .sort({ created_at: -1 })
+      .limit(limit * 4)
+      .lean();
+    const orderedIds = [];
+    for (const log of logs) {
+      const idStr = String(log.target_id);
+      if (!reviewedAtById.has(idStr)) {
+        reviewedAtById.set(idStr, log.created_at);
+        orderedIds.push(log.target_id);
+        if (orderedIds.length >= limit) break;
+      }
+    }
+    if (orderedIds.length) {
+      const approvedDocs = await Track.find({ _id: { $in: orderedIds }, review_status: 'PUBLISHED' })
+        .populate('creator_id', 'display_name email')
+        .lean();
+      const byId = new Map(approvedDocs.map((d) => [String(d._id), d]));
+      rows = orderedIds.map((id) => byId.get(String(id))).filter(Boolean);
+    }
+    if (rows.length < limit) {
+      const existingIds = rows.map((r) => r._id);
+      const fallback = await Track.find({
+        review_status: 'PUBLISHED',
+        creator_id: { $ne: null },
+        ...(existingIds.length ? { _id: { $nin: existingIds } } : {}),
+      })
+        .populate('creator_id', 'display_name email')
+        .sort({ imported_at: -1, _id: -1 })
+        .limit(limit - rows.length)
+        .lean();
+      rows = rows.concat(fallback);
+    }
+  } else {
+    rows = await Track.find({ review_status: status })
+      .populate('creator_id', 'display_name email')
+      .sort({ imported_at: -1, _id: -1 })
+      .limit(limit)
+      .lean();
+    if (status === 'REJECTED' && rows.length) {
+      const ids = rows.map((r) => r._id);
+      const logs = await AdminAuditLog.find({
+        action: 'TRACK_REVIEW_REJECT',
+        target_type: 'track',
+        target_id: { $in: ids },
+      })
+        .sort({ created_at: -1 })
+        .lean();
+      for (const log of logs) {
+        const idStr = String(log.target_id);
+        if (!reviewedAtById.has(idStr)) reviewedAtById.set(idStr, log.created_at);
+      }
+    }
+  }
+
   const enriched = await enrichTracks(rows);
   return rows.map((t, i) => ({
     ...enriched[i],
     review_status: t.review_status,
     rejection_reason: t.rejection_reason || '',
+    reviewed_at: reviewedAtById.get(String(t._id)) || t.imported_at || null,
     creator: t.creator_id,
     isrc: t.isrc || '',
     hum_index_opt_in: t.hum_index_opt_in !== false,

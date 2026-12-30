@@ -25,7 +25,7 @@ import '../../styles/admin.css';
 
 const groups = [
   ['TỔNG QUAN', [['', 'Tổng quan', LayoutDashboard]]],
-  ['NỘI DUNG', [['tracks', 'Bài hát', Music2], ['artists', 'Nghệ sĩ', Users], ['albums', 'Album', Disc3], ['genres', 'Thể loại', Tags], ['home-layout', 'Trang chủ & Banner', LayoutTemplate]]],
+  ['NỘI DUNG', [['tracks', 'Bài hát', Music2], ['artists', 'Nghệ sĩ', Users], ['albums', 'Album', Disc3], ['genres', 'Thể loại', Tags]]],
   ['CREATOR', [['review-queue', 'Hàng đợi duyệt', ListChecks, 'review_queue'], ['creators', 'Danh sách Creator', Users]]],
   ['AI & DỮ LIỆU', [['hum', 'Hum Search', Mic]]],
 ];

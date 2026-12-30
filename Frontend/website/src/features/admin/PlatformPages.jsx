@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   CheckCircle2, XCircle, AlertTriangle, Play, RefreshCw, Shield,
-  Sliders, Mic, CreditCard, LayoutTemplate, GitMerge, Download
+  Sliders, Mic, CreditCard, LayoutTemplate, GitMerge, Download, Lock, Unlock
 } from 'lucide-react';
 import { api } from '../../services/adminService';
 import {
   useResource, Resource, PageHead, Panel, Table, Button, Field, ErrorBox,
-  Confirm, useNotice, formatDate, Stat
+  Confirm, useNotice, formatDate, Stat, Badge
 } from './AdminCommon';
 
 const rejectionTemplates = [
@@ -77,13 +78,29 @@ export function CreatorApplicationsPage() {
 }
 
 export function ReviewQueuePage() {
-  const s = useResource('/admin/review-queue');
+  const [tab, setTab] = useState('PENDING_REVIEW');
+  const pendingRes = useResource('/admin/review-queue?review_status=PENDING_REVIEW');
+  const rejectedRes = useResource('/admin/review-queue?review_status=REJECTED');
+  const recentRes = useResource('/admin/review-queue?review_status=PUBLISHED&limit=10');
+  const activeRes = tab === 'PENDING_REVIEW' ? pendingRes : tab === 'REJECTED' ? rejectedRes : recentRes;
+
   const [activeIdx, setActiveIdx] = useState(0);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const notice = useNotice();
-  const rows = s.data || [];
-  const current = rows[activeIdx] || null;
+  const rows = activeRes.data || [];
+  const current = rows[activeIdx] || rows[0] || null;
+
+  const reloadAll = () => {
+    pendingRes.reload();
+    rejectedRes.reload();
+    recentRes.reload();
+  };
+
+  useEffect(() => {
+    setActiveIdx(0);
+    setReason('');
+  }, [tab]);
 
   useEffect(() => {
     const onKey = e => {
@@ -106,33 +123,87 @@ export function ReviewQueuePage() {
       await api('/admin/review-queue/' + current.id, { method: 'PATCH', body: { decision, reason } });
       notice(`Đã xử lý "${current.title}" (${decision}).`);
       setReason('');
-      s.reload();
+      setActiveIdx(0);
+      reloadAll();
     } catch (e) {
       notice(e.message, 'error');
     } finally { setBusy(false); }
   };
 
+  const tabs = [
+    { key: 'PENDING_REVIEW', label: 'Đang chờ duyệt', count: pendingRes.data?.length ?? 0 },
+    { key: 'REJECTED', label: 'Đã bị từ chối', count: rejectedRes.data?.length ?? 0 },
+    { key: 'PUBLISHED', label: 'Vừa duyệt gần đây', count: recentRes.data?.length ?? 0 },
+  ];
+
+  const emptyText = tab === 'PENDING_REVIEW'
+    ? 'Không có bài hát nào đang chờ duyệt.'
+    : tab === 'REJECTED'
+      ? 'Chưa có bài hát nào bị từ chối.'
+      : 'Chưa có bài hát nào được duyệt gần đây.';
+
+  const listTitle = tab === 'PENDING_REVIEW'
+    ? `Đang chờ duyệt (${rows.length})`
+    : tab === 'REJECTED'
+      ? `Đã bị từ chối (${rows.length})`
+      : `Vừa duyệt gần đây (${rows.length} bài gần nhất)`;
+
   return (
     <>
-      <PageHead title="Hàng đợi duyệt bài hát" description="Dùng phím tắt J / K để chuyển nhanh bài hát trong hàng đợi." />
-      <Resource state={s}>
+      <PageHead
+        title="Hàng đợi duyệt bài hát"
+        description="Theo dõi bài chờ duyệt, bài bị từ chối và 10 bài vừa duyệt gần nhất. Dùng phím J / K để chuyển nhanh."
+        actions={<Button onClick={reloadAll}><RefreshCw size={15} /> Làm mới</Button>}
+      />
+
+      <div className="flex flex-wrap gap-2 mb-4">
+        {tabs.map(t => {
+          const isActive = tab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setTab(t.key)}
+              className={`ad-button ${isActive ? 'primary' : ''}`}
+            >
+              <span>{t.label}</span>
+              <span className="ml-1.5 text-xs font-mono opacity-80">({t.count})</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <Resource state={activeRes}>
         {!rows.length ? (
-          <Panel><p>Không có bài hát nào đang chờ duyệt.</p></Panel>
+          <Panel><p>{emptyText}</p></Panel>
         ) : (
           <div className="ad-grid-two">
-            <Panel title={`Danh sách chờ (${rows.length})`}>
+            <Panel title={listTitle}>
               <div className="divide-y divide-sonara-border">
                 {rows.map((r, i) => (
-                  <button key={r.id} type="button" onClick={() => setActiveIdx(i)} className={`w-full text-left py-2.5 px-3 flex items-center justify-between gap-2 ${i === activeIdx ? 'bg-sonara-elevated font-semibold' : ''}`}>
-                    <span className="truncate">{r.title}</span>
-                    <span className="text-[11px] font-mono">{r.creator?.display_name || 'Creator'}</span>
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setActiveIdx(i)}
+                    className={`w-full text-left py-2.5 px-3 flex items-center justify-between gap-2 ${i === activeIdx ? 'bg-sonara-elevated font-semibold' : ''}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate">{r.title}</div>
+                      {tab !== 'PENDING_REVIEW' && r.reviewed_at && (
+                        <div className="text-[11px] opacity-65">{formatDate(r.reviewed_at)}</div>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-mono shrink-0">{r.creator?.display_name || 'Creator'}</span>
                   </button>
                 ))}
               </div>
             </Panel>
 
             {current && (
-              <Panel title={current.title} subtitle={`ISRC: ${current.isrc || 'Chưa có'} · Phím J/K chuyển bài`}>
+              <Panel
+                title={current.title}
+                subtitle={`ISRC: ${current.isrc || 'Chưa có'} · ${current.creator?.display_name || 'Creator'} · Phím J/K chuyển bài`}
+              >
                 <div className="ad-form-body">
                   <div className="flex flex-wrap gap-3 text-[12px]">
                     <span className="text-emerald-500 flex items-center gap-1"><CheckCircle2 size={14} /> Audio hợp lệ</span>
@@ -140,17 +211,43 @@ export function ReviewQueuePage() {
                     <span className="text-emerald-500 flex items-center gap-1"><CheckCircle2 size={14} /> Bản quyền sạch</span>
                   </div>
                   {current.audioUrl && <audio controls src={current.audioUrl} className="w-full" />}
-                  <Field label="Lý do (khi yêu cầu sửa / từ chối)">
-                    <textarea rows={3} value={reason} onChange={e => setReason(e.target.value)} placeholder="Chọn lý do mẫu bên dưới hoặc nhập chi tiết…" />
-                  </Field>
-                  <div className="flex flex-wrap gap-1.5">
-                    {rejectionTemplates.map(t => <Button key={t} onClick={() => setReason(t)}>{t.slice(0, 30)}…</Button>)}
-                  </div>
-                  <div className="ad-actions pt-2">
-                    <Button variant="primary" disabled={busy} onClick={() => decide('APPROVE')}><CheckCircle2 size={15} /> Duyệt xuất bản</Button>
-                    <Button disabled={busy} onClick={() => decide('REQUEST_CHANGES')}>Yêu cầu sửa</Button>
-                    <Button variant="danger" disabled={busy} onClick={() => decide('REJECT')}><XCircle size={15} /> Từ chối</Button>
-                  </div>
+
+                  {tab === 'REJECTED' && (
+                    <div className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-sm">
+                      <strong className="text-red-400">Lý do từ chối:</strong>{' '}
+                      <span>{current.rejection_reason || 'Không có ghi chú.'}</span>
+                    </div>
+                  )}
+
+                  {tab === 'PUBLISHED' ? (
+                    <div className="ad-actions pt-2">
+                      <Badge status="PUBLISHED" />
+                      {current.reviewed_at && (
+                        <span className="text-xs opacity-70">Duyệt lúc: {formatDate(current.reviewed_at)}</span>
+                      )}
+                      <Link className="ad-button" to={`/admin/tracks/${current.id}`}>Xem chi tiết bài hát</Link>
+                    </div>
+                  ) : (
+                    <>
+                      <Field label="Lý do (khi yêu cầu sửa / từ chối)">
+                        <textarea rows={3} value={reason} onChange={e => setReason(e.target.value)} placeholder="Chọn lý do mẫu bên dưới hoặc nhập chi tiết…" />
+                      </Field>
+                      <div className="flex flex-wrap gap-1.5">
+                        {rejectionTemplates.map(t => <Button key={t} onClick={() => setReason(t)}>{t.slice(0, 30)}…</Button>)}
+                      </div>
+                      <div className="ad-actions pt-2">
+                        <Button variant="primary" disabled={busy} onClick={() => decide('APPROVE')}>
+                          <CheckCircle2 size={15} /> {tab === 'REJECTED' ? 'Duyệt lại & Xuất bản' : 'Duyệt xuất bản'}
+                        </Button>
+                        {tab === 'PENDING_REVIEW' && (
+                          <>
+                            <Button disabled={busy} onClick={() => decide('REQUEST_CHANGES')}>Yêu cầu sửa</Button>
+                            <Button variant="danger" disabled={busy} onClick={() => decide('REJECT')}><XCircle size={15} /> Từ chối</Button>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               </Panel>
             )}
@@ -163,6 +260,32 @@ export function ReviewQueuePage() {
 
 export function CreatorsDirectoryPage() {
   const s = useResource('/admin/creators');
+  const [busyId, setBusyId] = useState(null);
+  const notice = useNotice();
+
+  const toggleLock = async (creator) => {
+    const isLocked = creator.status && creator.status !== 'active';
+    const nextStatus = isLocked ? 'active' : 'banned';
+    setBusyId(creator.id);
+    try {
+      await api('/admin/users/' + creator.id, {
+        method: 'PATCH',
+        body: {
+          status: nextStatus,
+          reason: isLocked
+            ? 'Mở khóa tài khoản Creator từ danh sách Creator'
+            : 'Khóa tài khoản Creator từ danh sách Creator',
+        },
+      });
+      notice(isLocked ? `Đã mở khóa Creator "${creator.name}".` : `Đã khóa Creator "${creator.name}".`);
+      s.reload();
+    } catch (e) {
+      notice(e.message || 'Không thể cập nhật trạng thái Creator.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <>
       <PageHead title="Danh sách Creator" description="Các tài khoản nghệ sĩ đã được xác minh trên nền tảng." />
@@ -172,10 +295,36 @@ export function CreatorsDirectoryPage() {
             rows={s.data || []}
             empty="Chưa có tài khoản Creator nào."
             columns={[
-              { key: 'name', label: 'Người dùng', width: '25%' },
-              { key: 'email', label: 'Email', width: '25%' },
-              { key: 'artist', label: 'Hồ sơ nghệ sĩ', width: '25%', render: r => r.artist?.name || 'Chưa gắn hồ sơ' },
-              { key: 'status', label: 'Trạng thái', width: '25%' },
+              { key: 'name', label: 'Người dùng', width: '22%' },
+              { key: 'email', label: 'Email', width: '24%' },
+              { key: 'artist', label: 'Hồ sơ nghệ sĩ', width: '22%', render: r => r.artist?.name || 'Chưa gắn hồ sơ' },
+              { key: 'status', label: 'Trạng thái', width: '16%', align: 'center', render: r => <Badge status={r.status || 'active'} /> },
+              {
+                key: 'lock_action',
+                label: 'Khóa / Mở khóa',
+                width: '16%',
+                align: 'right',
+                render: r => {
+                  const isLocked = r.status && r.status !== 'active';
+                  const isBusy = busyId === r.id;
+                  return (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => toggleLock(r)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                      style={
+                        isLocked
+                          ? { backgroundColor: '#ffffff', color: '#111827', border: '1px solid #d1d5db' }
+                          : { backgroundColor: '#dc2626', color: '#ffffff', border: '1px solid #b91c1c' }
+                      }
+                    >
+                      {isLocked ? <Unlock size={14} /> : <Lock size={14} />}
+                      {isBusy ? 'Đang xử lý…' : isLocked ? 'Mở khóa' : 'Khóa'}
+                    </button>
+                  );
+                },
+              },
             ]}
           />
         </Resource>
