@@ -23,7 +23,7 @@ const extensions = {
     'audio/x-flac': '.flac',
     'audio/ogg': '.ogg',
   },
-  cover: { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' },
+  cover: { 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' },
 };
 export const upload = multer({
   storage: multer.diskStorage({

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   User,
   Artist,
@@ -29,7 +29,8 @@ import {
   safeJsonObject,
 } from '../../utils/validation.js';
 import { transaction } from '../../utils/transaction.js';
-import { createUploadedTrack } from '../admin/adminUpload.service.js';
+import { createUploadedTrack, inspectMedia, cleanupUploads } from '../admin/adminUpload.service.js';
+import { isCloudinaryConfigured, uploadFileToCloudinary } from '../media/cloudinary.service.js';
 import { enrichTracks } from '../media/track.service.js';
 
 export async function submitApplication(user, body = {}) {
@@ -281,9 +282,27 @@ export async function createCreatorTrack(user, body = {}, files = {}) {
     // Allow saving draft metadata before audio upload completes
     const title = text(body.title || 'Bản nháp chưa đặt tên', 'Tên bài hát', { max: 300 });
     const source_key = `creator:draft:${user._id}:${Date.now()}:${createHash('sha256').update(title).digest('hex').slice(0, 8)}`;
+    let coverUrl = '';
+    const coverFile = files?.cover?.[0];
+    if (coverFile) {
+      await inspectMedia(coverFile, { cover: true });
+      if (isCloudinaryConfigured()) {
+        const cloudCover = await uploadFileToCloudinary(coverFile.path, {
+          resourceType: 'image',
+          folder: 'pbl6_music_database/covers',
+          publicId: 'cover_draft_' + randomUUID(),
+          mimeType: coverFile.mimetype,
+        });
+        coverUrl = cloudCover.secure_url;
+        await cleanupUploads(files);
+      } else {
+        coverUrl = '/uploads/' + coverFile.filename;
+      }
+    }
     track = await Track.create({
       source_key,
       title,
+      cover_url: coverUrl,
       genre: text(body.genre || 'V-Pop', 'Thể loại', { max: 80 }),
       explicit: Boolean(body.explicit === true || body.explicit === 'true'),
       isrc: text(body.isrc || '', 'ISRC', { min: 0, max: 30 }),

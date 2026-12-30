@@ -9,6 +9,7 @@ import { ApiError } from '../../utils/apiError.js';
 import { transaction } from '../../utils/transaction.js';
 import { runCommand } from '../media/mediaImport.service.js';
 import { uploadRoot } from '../media/audioStream.service.js';
+import { isCloudinaryConfigured, uploadFileToCloudinary } from '../media/cloudinary.service.js';
 
 export async function cleanupUploads(files = {}) {
   for (const file of Object.values(files).flat())
@@ -55,7 +56,9 @@ export async function inspectMedia(file, { cover = false, runner = runCommand } 
   }
   if (cover) {
     const image = probe.streams?.find((s) => s.codec_type === 'video');
-    const expected = { '.jpg': 'mjpeg', '.png': 'png', '.webp': 'webp' }[path.extname(file.filename)];
+    const expected = { '.jpg': 'mjpeg', '.jpeg': 'mjpeg', '.png': 'png', '.webp': 'webp' }[
+      path.extname(file.filename).toLowerCase()
+    ];
     if (
       !image ||
       image.codec_name !== expected ||
@@ -130,8 +133,36 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
   if (!audio) throw new ApiError(400, 'Cần tải lên file audio.');
   const measured = await inspectMedia(audio);
   if (cover) await inspectMedia(cover, { cover: true });
-  const audioUrl = '/uploads/' + audio.filename,
-    coverUrl = cover ? '/uploads/' + cover.filename : '';
+  const sourceId = randomUUID();
+  let audioUrl = '/uploads/' + audio.filename;
+  let coverUrl = cover ? '/uploads/' + cover.filename : '';
+  let audioStorage = 'upload';
+  let cloudinaryAudioId = '';
+  let cloudinaryCoverId = '';
+  let uploadedToCloud = false;
+
+  if (isCloudinaryConfigured()) {
+    const cloudAudio = await uploadFileToCloudinary(audio.path, {
+      resourceType: 'video',
+      folder: 'pbl6_music_database',
+      publicId: 'creator_' + sourceId,
+      mimeType: audio.mimetype,
+    });
+    audioUrl = cloudAudio.secure_url;
+    audioStorage = 'cloudinary';
+    cloudinaryAudioId = cloudAudio.public_id;
+    if (cover) {
+      const cloudCover = await uploadFileToCloudinary(cover.path, {
+        resourceType: 'image',
+        folder: 'pbl6_music_database/covers',
+        publicId: 'cover_' + sourceId,
+        mimeType: cover.mimetype,
+      });
+      coverUrl = cloudCover.secure_url;
+      cloudinaryCoverId = cloudCover.public_id;
+    }
+    uploadedToCloud = true;
+  }
   const trackNumber = integer(body.track_number, 'track_number', { fallback: 0, min: 0, max: 1000 });
   let lyrics = [];
   if (body.synced_lyrics !== undefined) {
@@ -192,8 +223,7 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
         { upsert: true, new: true, runValidators: true, session },
       );
     }
-    const sourceId = randomUUID(),
-      credits = artists.map((a) => ({ id: String(a._id), name: a.name, image_url: a.image_url || '' }));
+    const credits = artists.map((a) => ({ id: String(a._id), name: a.name, image_url: a.image_url || '' }));
     const [track] = await Track.create(
       [
         {
@@ -210,7 +240,7 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
           moderation_status: requested,
           synced_lyrics: lyrics,
           imported_at: new Date(),
-          audio_cache: { storage: 'upload', ...measured.verification },
+          audio_cache: { storage: audioStorage, ...measured.verification },
           catalog_metadata: {
             source_id: sourceId,
             artists: credits,
@@ -225,6 +255,8 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
             content_kind: 'music_recording',
             fetched_at: new Date().toISOString(),
             download_allowed: false,
+            ...(cloudinaryAudioId ? { cloudinary_public_id: cloudinaryAudioId } : {}),
+            ...(cloudinaryCoverId ? { cloudinary_cover_public_id: cloudinaryCoverId } : {}),
           },
         },
       ],
@@ -273,6 +305,9 @@ export async function createUploadedTrack(body = {}, files = {}, actorId) {
       },
       { upsert: true, session },
     );
+    return track;
+  }).then(async (track) => {
+    if (uploadedToCloud) await cleanupUploads(files);
     return track;
   });
 }
