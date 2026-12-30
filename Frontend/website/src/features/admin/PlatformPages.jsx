@@ -7,7 +7,7 @@ import {
 import { api } from '../../services/adminService';
 import {
   useResource, Resource, PageHead, Panel, Table, Button, Field, ErrorBox,
-  Confirm, useNotice, formatDate, Stat, Badge
+  Confirm, useNotice, formatDate, Stat, Badge, Empty
 } from './AdminCommon';
 
 const rejectionTemplates = [
@@ -77,6 +77,67 @@ export function CreatorApplicationsPage() {
   );
 }
 
+function ReviewAudioPlayer({ trackId, fallbackUrl }) {
+  const [src, setSrc] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    if (!trackId) return;
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    setSrc(null);
+    api('/admin/songs/' + trackId + '/preview-session', { method: 'POST' })
+      .then((res) => {
+        if (alive) setSrc(res?.url || fallbackUrl || null);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        if (fallbackUrl) setSrc(fallbackUrl);
+        else setError(e);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [trackId, fallbackUrl, nonce]);
+
+  if (loading && !src) {
+    return <p className="text-xs opacity-70 py-2">Đang chuẩn bị phiên nghe thử audio…</p>;
+  }
+  if (!src && error) {
+    return (
+      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-red-500/30 bg-red-500/10 text-xs">
+        <span>Không tải được phiên nghe thử audio.</span>
+        <Button onClick={() => setNonce((n) => n + 1)}><RefreshCw size={13} /> Thử lại</Button>
+      </div>
+    );
+  }
+  if (!src) return null;
+  return (
+    <div className="space-y-1.5">
+      <audio
+        key={src}
+        controls
+        preload="metadata"
+        src={src}
+        className="w-full"
+        onError={() => setError(new Error('Không phát được audio. Nhấn thử lại để tạo phiên nghe mới.'))}
+      />
+      {error && (
+        <div className="flex items-center justify-between gap-2 text-xs text-red-400">
+          <span>{error.message}</span>
+          <Button onClick={() => setNonce((n) => n + 1)}><RefreshCw size={13} /> Tạo lại phiên nghe</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ReviewQueuePage() {
   const [tab, setTab] = useState('PENDING_REVIEW');
   const pendingRes = useResource('/admin/review-queue?review_status=PENDING_REVIEW');
@@ -136,11 +197,11 @@ export function ReviewQueuePage() {
     { key: 'PUBLISHED', label: 'Vừa duyệt gần đây', count: recentRes.data?.length ?? 0 },
   ];
 
-  const emptyText = tab === 'PENDING_REVIEW'
-    ? 'Không có bài hát nào đang chờ duyệt.'
+  const emptyState = tab === 'PENDING_REVIEW'
+    ? { title: 'Không có bài hát nào đang chờ duyệt', text: 'Tất cả bài gửi lên từ Creator đã được xử lý. Nhấn Làm mới để kiểm tra bài mới.' }
     : tab === 'REJECTED'
-      ? 'Chưa có bài hát nào bị từ chối.'
-      : 'Chưa có bài hát nào được duyệt gần đây.';
+      ? { title: 'Chưa có bài hát nào bị từ chối', text: 'Các bài hát bị từ chối kèm lý do sẽ hiển thị tại đây.' }
+      : { title: 'Chưa có bài hát nào được duyệt gần đây', text: '10 bài hát được phê duyệt gần nhất sẽ hiển thị tại đây.' };
 
   const listTitle = tab === 'PENDING_REVIEW'
     ? `Đang chờ duyệt (${rows.length})`
@@ -175,7 +236,13 @@ export function ReviewQueuePage() {
 
       <Resource state={activeRes}>
         {!rows.length ? (
-          <Panel><p>{emptyText}</p></Panel>
+          <Panel>
+            <Empty
+              title={emptyState.title}
+              text={emptyState.text}
+              action={<Button onClick={reloadAll}><RefreshCw size={14} /> Làm mới danh sách</Button>}
+            />
+          </Panel>
         ) : (
           <div className="ad-grid-two">
             <Panel title={listTitle}>
@@ -210,7 +277,7 @@ export function ReviewQueuePage() {
                     <span className="text-emerald-500 flex items-center gap-1"><CheckCircle2 size={14} /> Metadata đầy đủ</span>
                     <span className="text-emerald-500 flex items-center gap-1"><CheckCircle2 size={14} /> Bản quyền sạch</span>
                   </div>
-                  {current.audioUrl && <audio controls src={current.audioUrl} className="w-full" />}
+                  <ReviewAudioPlayer trackId={current.id} fallbackUrl={current.audioUrl} />
 
                   {tab === 'REJECTED' && (
                     <div className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-sm">
