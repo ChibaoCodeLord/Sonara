@@ -30,8 +30,6 @@ const navItems = [
   { to: '/creator/upload', label: 'Tải lên', icon: Upload },
   { to: '/creator/analytics', label: 'Thống kê', icon: BarChart3 },
   { to: '/creator/profile', label: 'Hồ sơ nghệ sĩ', icon: UserRound },
-  { to: '/creator/reports', label: 'Báo cáo & Khiếu nại', icon: ShieldAlert },
-  { to: '/creator/revenue', label: 'Doanh thu', icon: Wallet },
   { to: '/creator/settings', label: 'Cài đặt', icon: Settings },
 ];
 

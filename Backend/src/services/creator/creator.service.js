@@ -250,6 +250,8 @@ export async function getCreatorTrack(user, id) {
   const [enriched] = await enrichTracks([track]);
   return {
     ...enriched,
+    isrc: track.isrc || '',
+    language: track.lyric_language || 'vi',
     review_status: track.review_status || 'PUBLISHED',
     rejection_reason: track.rejection_reason || '',
     play_count: track.play_count || track.popularity || 0,
