@@ -29,6 +29,19 @@ services:
       retries: 10
       start_period: 120s
 
+  qbh-lab:
+    image: sonara-qbh:latest
+    environment:
+      QBH_LAB_INSTANCE: "1"
+      QBH_HOST: 0.0.0.0
+    volumes:
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/checkpoints:/app/qbh_ai/checkpoints:ro
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/catalog_library:/app/qbh_ai/catalog_library:ro
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/stems:/app/qbh_ai/stems:ro
+      - ${QBH_DATA_DIR:-../Sonara_Outside/qbh_data}/library:/app/qbh_ai/library:ro
+      - qbh-lab-cache:/app/qbh_ai/.cache
+      - qbh-lab-feedback:/app/qbh_ai/feedback
+
   backend:
     build:
       context: ./Backend
@@ -44,6 +57,7 @@ services:
       API_RATE_LIMIT: "1000"
       CORS_ORIGIN: "*"
       QBH_SERVICE_URL: http://qbh:7860
+      QBH_LAB_URL: ${QBH_LAB_URL:-http://qbh-lab:7860}
     ports:
       - "5000:5000"
     volumes:
@@ -81,3 +95,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  qbh-lab-cache:
+  qbh-lab-feedback:

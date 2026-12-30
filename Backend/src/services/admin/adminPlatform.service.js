@@ -18,10 +18,11 @@ import {
 } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
 import { VALID_ADMIN_TIERS, isValidAdminTier } from '../../utils/adminAuth.js';
-import { objectId, text, choice } from '../../utils/validation.js';
+import { objectId, text, choice, safeMediaUrl } from '../../utils/validation.js';
 import { touchCatalog } from './moderation.service.js';
 import { transaction } from '../../utils/transaction.js';
 import { enrichTracks } from '../media/track.service.js';
+import { purgeCatalogTrackFromHumIndex } from '../hum/qbhLibrary.service.js';
 
 export async function ensureDefaultSeeds() {
   const planCount = await SubscriptionPlan.countDocuments();
@@ -117,10 +118,16 @@ export async function resolveCreatorApplication(actor, id, body = {}) {
   const status = choice(body.status, 'status', ['APPROVED', 'REJECTED']);
   const note = text(body.review_note || '', 'Ghi chú', { min: 0, max: 1000 });
   return transaction(async (session) => {
-    const app = await CreatorApplication.findById(_id).session(session);
-    if (!app) throw new ApiError(404, 'Không tìm thấy đơn đăng ký.');
-    app.set({ status, review_note: note, reviewed_by: actor._id, reviewed_at: new Date() });
-    await app.save({ session });
+    const app = await CreatorApplication.findOneAndUpdate(
+      { _id, status: 'PENDING' },
+      { $set: { status, review_note: note, reviewed_by: actor._id, reviewed_at: new Date() } },
+      { new: true, session },
+    );
+    if (!app) {
+      const exists = await CreatorApplication.exists({ _id }).session(session);
+      if (!exists) throw new ApiError(404, 'Không tìm thấy đơn đăng ký.');
+      throw new ApiError(409, 'Đơn đăng ký này đã được xử lý trước đó.');
+    }
     if (status === 'APPROVED') {
       await User.updateOne({ _id: app.user_id, role: 'user' }, { $set: { role: 'creator' } }, { session });
       const existingArtist = await Artist.findOne({ owner_user_id: app.user_id }).session(session);
@@ -244,15 +251,36 @@ export async function resolveTrackReview(actor, id, body = {}) {
   const decision = choice(body.decision, 'decision', ['APPROVE', 'REQUEST_CHANGES', 'REJECT']);
   const reason = text(body.reason || '', 'Lý do', { min: 0, max: 1000 });
   if (decision !== 'APPROVE' && !reason) throw new ApiError(400, 'Vui lòng nhập lý do khi yêu cầu sửa hoặc từ chối.');
-  return transaction(async (session) => {
+  let purgeTarget = null;
+  const result = await transaction(async (session) => {
     const track = await Track.findById(_id).session(session);
     if (!track) throw new ApiError(404, 'Không tìm thấy bài hát.');
+    const wasIndexed = Boolean(track.qbh_indexed);
     if (decision === 'APPROVE') {
       track.set({ review_status: 'PUBLISHED', status: 'active', moderation_status: 'PUBLISHED', rejection_reason: '' });
     } else if (decision === 'REQUEST_CHANGES') {
-      track.set({ review_status: 'DRAFT', status: 'hidden', rejection_reason: reason });
+      track.set({
+        review_status: 'DRAFT',
+        status: 'hidden',
+        rejection_reason: reason,
+        qbh_indexed: false,
+        qbh_indexed_at: null,
+        qbh_model_code: '',
+        qbh_source_file: '',
+      });
+      if (wasIndexed) purgeTarget = { _id: track._id, source_key: track.source_key };
     } else {
-      track.set({ review_status: 'REJECTED', status: 'hidden', moderation_status: 'BANNED', rejection_reason: reason });
+      track.set({
+        review_status: 'REJECTED',
+        status: 'hidden',
+        moderation_status: 'BANNED',
+        rejection_reason: reason,
+        qbh_indexed: false,
+        qbh_indexed_at: null,
+        qbh_model_code: '',
+        qbh_source_file: '',
+      });
+      if (wasIndexed) purgeTarget = { _id: track._id, source_key: track.source_key };
     }
     track.revision = (track.revision || 0) + 1;
     await track.save({ session });
@@ -271,6 +299,8 @@ export async function resolveTrackReview(actor, id, body = {}) {
     );
     return { id: String(_id), review_status: track.review_status };
   });
+  if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  return result;
 }
 
 export async function creatorsList() {
@@ -301,8 +331,19 @@ export async function mergeArtists(actor, body = {}) {
       Artist.findById(duplicateId).session(session),
     ]);
     if (!primary || !dup) throw new ApiError(404, 'Không tìm thấy hồ sơ nghệ sĩ.');
+    const [primaryTrackIds, primaryAlbumIds] = await Promise.all([
+      TrackArtist.distinct('track_id', { artist_id: primaryId }).session(session),
+      AlbumArtist.distinct('album_id', { artist_id: primaryId }).session(session),
+    ]);
+    if (primaryTrackIds.length) {
+      await TrackArtist.deleteMany({ artist_id: duplicateId, track_id: { $in: primaryTrackIds } }, { session });
+    }
+    if (primaryAlbumIds.length) {
+      await AlbumArtist.deleteMany({ artist_id: duplicateId, album_id: { $in: primaryAlbumIds } }, { session });
+    }
     await TrackArtist.updateMany({ artist_id: duplicateId }, { $set: { artist_id: primaryId } }, { session });
     await AlbumArtist.updateMany({ artist_id: duplicateId }, { $set: { artist_id: primaryId } }, { session });
+    await Track.updateMany({ artist_profile_id: duplicateId }, { $set: { artist_profile_id: primaryId } }, { session });
     primary.followers_count = (primary.followers_count || 0) + (dup.followers_count || 0);
     await primary.save({ session });
     await Artist.deleteOne({ _id: duplicateId }, { session });
@@ -338,15 +379,34 @@ export async function resolveDmca(actor, id, body = {}) {
   const _id = objectId(id, 'DMCA ID');
   const status = choice(body.status, 'status', ['TAKEDOWN', 'DISMISSED']);
   const note = text(body.resolution_note || '', 'Ghi chú', { min: 0, max: 1000 });
-  return transaction(async (session) => {
-    const row = await DmcaNotice.findById(_id).session(session);
-    if (!row) throw new ApiError(404, 'Không tìm thấy khiếu nại DMCA.');
-    row.set({ status, resolution_note: note, resolved_by: actor._id, resolved_at: new Date() });
-    await row.save({ session });
+  let purgeTarget = null;
+  const result = await transaction(async (session) => {
+    const row = await DmcaNotice.findOneAndUpdate(
+      { _id, status: { $in: ['OPEN', 'COUNTER_FILED'] } },
+      { $set: { status, resolution_note: note, resolved_by: actor._id, resolved_at: new Date() } },
+      { new: true, session },
+    );
+    if (!row) {
+      const exists = await DmcaNotice.exists({ _id }).session(session);
+      if (!exists) throw new ApiError(404, 'Không tìm thấy khiếu nại DMCA.');
+      throw new ApiError(409, 'Khiếu nại DMCA này đã được xử lý trước đó.');
+    }
     if (status === 'TAKEDOWN') {
+      const track = await Track.findById(row.track_id).select('_id qbh_indexed source_key').session(session).lean();
+      if (track?.qbh_indexed) purgeTarget = track;
       await Track.updateOne(
         { _id: row.track_id },
-        { $set: { status: 'hidden', moderation_status: 'BANNED', review_status: 'TAKEDOWN' } },
+        {
+          $set: {
+            status: 'hidden',
+            moderation_status: 'BANNED',
+            review_status: 'TAKEDOWN',
+            qbh_indexed: false,
+            qbh_indexed_at: null,
+            qbh_model_code: '',
+            qbh_source_file: '',
+          },
+        },
         { session },
       );
       await touchCatalog(session);
@@ -357,6 +417,8 @@ export async function resolveDmca(actor, id, body = {}) {
     );
     return { id: String(_id), status };
   });
+  if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  return result;
 }
 
 export async function humAdminStats() {
@@ -556,8 +618,32 @@ export async function getHomeLayout() {
 
 export async function updateHomeLayout(actor, body = {}) {
   const update = {};
-  if (body.featured_banner) update.featured_banner = body.featured_banner;
-  if (Array.isArray(body.sections)) update.sections = body.sections;
+  if (body.featured_banner && typeof body.featured_banner === 'object' && !Array.isArray(body.featured_banner)) {
+    const fb = body.featured_banner;
+    const rawHref = String(fb.cta_href ?? fb.href ?? '/').trim();
+    const safeHref = rawHref.startsWith('/') && !rawHref.startsWith('//') ? rawHref.slice(0, 200) : '/';
+    update.featured_banner = {
+      ...(fb.title !== undefined ? { title: text(String(fb.title || ''), 'Tiêu đề banner', { min: 0, max: 200 }) } : {}),
+      ...(fb.subtitle !== undefined
+        ? { subtitle: text(String(fb.subtitle || ''), 'Phụ đề banner', { min: 0, max: 400 }) }
+        : {}),
+      ...(fb.cta_label !== undefined
+        ? { cta_label: text(String(fb.cta_label || ''), 'Nhãn nút banner', { min: 0, max: 60 }) }
+        : {}),
+      cta_href: safeHref,
+      ...(fb.image_url !== undefined
+        ? { image_url: safeMediaUrl(fb.image_url, 'Ảnh banner', { allowDataImage: true, maxDataLength: 350000 }) }
+        : {}),
+    };
+  }
+  if (Array.isArray(body.sections)) {
+    update.sections = body.sections.slice(0, 20).map((sec, idx) => ({
+      id: text(String(sec?.id ?? sec?.key ?? `section_${idx + 1}`), 'ID mục trang chủ', { max: 60 }),
+      title: text(String(sec?.title ?? sec?.label ?? 'Mục trang chủ'), 'Tiêu đề mục trang chủ', { max: 120 }),
+      enabled: sec?.enabled !== false,
+      order: Number.isFinite(Number(sec?.order)) ? Number(sec.order) : idx,
+    }));
+  }
   const doc = await HomeSectionConfig.findOneAndUpdate(
     { _id: 'default' },
     { $set: update },

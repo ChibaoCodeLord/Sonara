@@ -63,29 +63,30 @@ export function CreatorOnboarding() {
     setBusy(true);
     setError('');
     try {
-      let data = { status: 'PENDING', artist_name: artistName, created_at: new Date().toISOString() };
-      try {
-        data = await apiRequest('/creator/applications', {
-          method: 'POST',
-          body: {
-            artist_name: artistName,
-            genres,
-            bio,
-            social_links: { primary: socialUrl },
-            verification_method: verifyMethod,
-            identity_doc_ref: docRef || socialUrl,
-            accepted_terms: true,
-            copyright_declared: true,
-          },
-        });
-      } catch (err) {
-        if (err.status === 401) {
-          setError('Hãy đăng nhập tài khoản trước khi gửi đơn đăng ký Creator.');
-          setBusy(false);
-          return;
-        }
+      if (!app.session || app.session.demo) {
+        setError('Hãy đăng nhập tài khoản thật trước khi gửi đơn đăng ký Creator.');
+        return;
       }
+      const data = await apiRequest('/creator/applications', {
+        method: 'POST',
+        body: {
+          artist_name: artistName.trim(),
+          genres,
+          bio: bio.trim(),
+          social_links: socialUrl.trim() ? { primary: socialUrl.trim() } : {},
+          verification_method: verifyMethod,
+          identity_doc_ref: (docRef || socialUrl).trim(),
+          accepted_terms: true,
+          copyright_declared: true,
+        },
+      });
       setSubmittedApp(data);
+    } catch (err) {
+      setError(
+        err?.status === 401
+          ? 'Hãy đăng nhập tài khoản trước khi gửi đơn đăng ký Creator.'
+          : err?.message || 'Không thể gửi đơn đăng ký lúc này. Vui lòng thử lại.',
+      );
     } finally {
       setBusy(false);
     }
@@ -104,17 +105,11 @@ export function CreatorOnboarding() {
           </div>
           <div className="ui-actions justify-center pt-2">
             <Link to="/" className="ui-button ui-button-secondary">Về trang nghe nhạc</Link>
-            <button
-              type="button"
-              onClick={() => {
-                // Allow previewing Creator workspace in staging/demo mode
-                if (app.session) app.signInDemo(app.profile.name, app.session.email, { role: 'creator', demo: app.session.demo });
-                navigate('/creator');
-              }}
-              className="ui-button"
-            >
-              Xem trước Creator Studio
-            </button>
+            {(app.session?.role === 'creator' || app.session?.role === 'admin') && (
+              <button type="button" onClick={() => navigate('/creator')} className="ui-button">
+                Mở Creator Studio
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -234,26 +229,40 @@ export function ArtistClaimPage() {
   const [evidence, setEvidence] = useState('');
   const [evidenceUrl, setEvidenceUrl] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   const search = async e => {
     e.preventDefault();
+    setError('');
+    setBusy(true);
     try {
       const rows = await apiRequest(`/creator/claims/search?q=${encodeURIComponent(query)}`);
-      setResults(rows || []);
-    } catch {
-      setResults([{ id: 'demo_art_1', name: query || 'Trần Minh Khôi', verified: false, claimed: false }]);
+      setResults(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      setResults([]);
+      setError(err?.message || 'Không tra cứu được danh sách nghệ sĩ. Hãy đăng nhập và thử lại.');
+    } finally {
+      setBusy(false);
     }
   };
 
   const submitClaim = async e => {
     e.preventDefault();
+    if (!selected || busy) return;
+    setError('');
+    setBusy(true);
     try {
       await apiRequest('/creator/claims', {
         method: 'POST',
-        body: { artist_id: selected.id, evidence_note: evidence, evidence_url: evidenceUrl },
+        body: { artist_id: selected.id, evidence_note: evidence.trim(), evidence_url: evidenceUrl.trim() },
       });
-    } catch {}
-    setSubmitted(true);
+      setSubmitted(true);
+    } catch (err) {
+      setError(err?.message || 'Không thể gửi yêu cầu nhận quyền hồ sơ.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -279,8 +288,9 @@ export function ArtistClaimPage() {
                 <Search size={16} className="absolute left-3 top-3.5 text-sonara-subtext" />
                 <input className="ui-field pl-9" value={query} onChange={e => setQuery(e.target.value)} placeholder="Tìm tên nghệ sĩ trong catalog Sonara…" />
               </div>
-              <button type="submit" className="ui-button">Tìm</button>
+              <button type="submit" disabled={busy} className="ui-button">{busy ? 'Đang tìm…' : 'Tìm'}</button>
             </form>
+            {error && <div className="ui-error"><AlertTriangle size={16} /><span>{error}</span></div>}
 
             {results.length > 0 && (
               <div className="divide-y divide-sonara-border border border-sonara-border rounded-[10px]">
@@ -303,7 +313,7 @@ export function ArtistClaimPage() {
                 <h3 className="font-bold text-[15px]">Xác nhận quyền sở hữu cho: {selected.name}</h3>
                 <label className="ui-label">Liên kết bằng chứng (kênh YouTube/Spotify/Distributor chính thức)<input type="url" required className="ui-field" value={evidenceUrl} onChange={e => setEvidenceUrl(e.target.value)} placeholder="https://…" /></label>
                 <label className="ui-label">Ghi chú đối chiếu<textarea required className="ui-field" value={evidence} onChange={e => setEvidence(e.target.value)} placeholder="Mô tả quyền quản lý bản phát hành hoặc email nhà phân phối…" /></label>
-                <button type="submit" className="ui-button">Gửi yêu cầu nhận quyền</button>
+                <button type="submit" disabled={busy} className="ui-button">{busy ? 'Đang gửi…' : 'Gửi yêu cầu nhận quyền'}</button>
               </form>
             )}
           </div>
@@ -319,28 +329,48 @@ function CreatorLayout() {
   const toggleTheme = useThemeStore(s => s.toggle);
   const location = useLocation();
   const [navOpen, setNavOpen] = useState(false);
-  const [artists, setArtists] = useState([
-    { id: 'artist_1', name: app.profile?.name || 'Trần Minh Khôi', verified: true },
-    { id: 'artist_2', name: 'Nhóm Gió Bắc (Quản lý)', verified: false },
-  ]);
-  const [activeArtistId, setActiveArtistId] = useState('artist_1');
+  const [artists, setArtists] = useState([]);
+  const [activeArtistId, setActiveArtistId] = useState('');
+  const hasCreatorAccess = Boolean(
+    app.session && !app.session.demo && ['creator', 'admin'].includes(app.session.role),
+  );
 
   useEffect(() => {
+    if (!hasCreatorAccess) return;
     apiRequest('/creator/artists')
       .then(list => {
-        if (Array.isArray(list) && list.length) {
+        if (Array.isArray(list)) {
           setArtists(list);
-          setActiveArtistId(list[0].id);
+          if (list.length) setActiveArtistId(prev => (list.some(a => a.id === prev) ? prev : list[0].id));
         }
       })
       .catch(() => {});
-  }, []);
+  }, [hasCreatorAccess]);
 
-  if (!app.session) {
+  if (!app.session || app.session.demo) {
     return <Navigate to={`/login?next=${encodeURIComponent(location.pathname)}`} replace />;
   }
 
-  const activeArtist = artists.find(a => a.id === activeArtistId) || artists[0];
+  if (!hasCreatorAccess) {
+    return (
+      <div className="h-dvh overflow-y-auto bg-sonara-base text-sonara-text flex items-center justify-center p-4">
+        <div className="ui-panel max-w-lg w-full text-center space-y-4 py-8">
+          <ShieldAlert size={40} className="mx-auto text-[#E5383B]" />
+          <h1 className="text-[22px] font-bold">Chưa kích hoạt quyền Nhà sáng tạo</h1>
+          <p className="text-[14px] text-sonara-secondary">
+            Khu vực Creator Studio chỉ dành cho tài khoản Nhà sáng tạo đã được duyệt hoặc Quản trị viên. Bạn có thể gửi đơn đăng ký mới hoặc nhận quyền hồ sơ nghệ sĩ có sẵn.
+          </p>
+          <div className="ui-actions justify-center pt-2">
+            <Link to="/creator/onboarding" className="ui-button">Đăng ký làm Creator</Link>
+            <Link to="/creator/claim" className="ui-button ui-button-secondary">Nhận quyền hồ sơ</Link>
+            <Link to="/" className="ui-button ui-button-secondary">Về trang nghe nhạc</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeArtist = artists.find(a => a.id === activeArtistId) || artists[0] || { id: '', name: app.profile?.name || 'Creator', my_role: 'owner' };
 
   return (
     <CreatorCtx.Provider value={{ artists, activeArtist, setActiveArtistId }}>

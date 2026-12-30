@@ -375,7 +375,13 @@ def score_v8_batch_torch(
                     best_flat_t = torch.where(better, flat_t, best_flat_t)
 
                 assert best_per_q is not None
-                best_per_q = best_per_q[:, q_valid]
+                # Avoid CUDA nonzero synchronization on a boolean index. Each
+                # complete query window has exactly local_frames-L+1 valid starts.
+                if Tq % local_frames == 0:
+                    valid_starts = local_frames - L + 1
+                    best_per_q = best_per_q.unfold(1, valid_starts, local_frames).flatten(1)
+                else:
+                    best_per_q = best_per_q[:, q_valid]
                 n_sh = int(best_per_q.shape[1])
                 if n_sh > 2:
                     k_sh = max(1, int(round(0.80 * n_sh)))

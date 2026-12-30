@@ -4,12 +4,14 @@ import { receiveHumUpload } from '../middlewares/upload.middleware.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { streamAudioFile } from '../services/media/audioStream.service.js';
-import { resolveDemoAudioFile, proxyQbhAudio, verifyHumAudioSignature } from '../services/hum/index.js';
+import { resolvePublicDemoAudioFile, proxyQbhAudio, verifyHumAudioSignature } from '../services/hum/index.js';
 import { ApiError } from '../utils/apiError.js';
 import { respond } from '../utils/respond.js';
 import * as hum from '../services/hum/hum.service.js';
 
 const router = Router();
+
+router.get('/status', respond(() => hum.humStatus()));
 
 router.get(
   '/health',
@@ -19,7 +21,7 @@ router.get(
   '/proxy-audio',
   asyncHandler(async (req, res) => {
     const safePath = String(req.query.path || '');
-    if (!safePath.startsWith('/query-preview/')) {
+    if (!safePath.startsWith('/query-preview/') && !safePath.startsWith('/clip/')) {
       throw new ApiError(400, 'Đường dẫn nghe lại không hợp lệ.');
     }
     if (!verifyHumAudioSignature(safePath, req.query.exp, req.query.sig)) {
@@ -31,7 +33,7 @@ router.get(
 router.get(
   '/demo-audio/:filename',
   asyncHandler(async (req, res) => {
-    const filePath = await resolveDemoAudioFile(req.params.filename);
+    const filePath = await resolvePublicDemoAudioFile(req.params.filename);
     await streamAudioFile(filePath, req.headers.range, res);
   }),
 );

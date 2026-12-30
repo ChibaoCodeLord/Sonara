@@ -36,28 +36,60 @@ function primaryArtistKey(track) {
   return normalizeSongKey(fromMeta || track?.artist || '');
 }
 
-async function callPythonQbh(fileBuffer, searchMode, cascadeK, queryOptions = {}) {
+export async function queryHumEngine(
+  fileBuffer,
+  searchMode,
+  cascadeK,
+  queryOptions,
+  checkpoint,
+  corpus,
+  fetchEngine = qbhFetch,
+  expectedHeaders = {},
+) {
   const mode = searchMode || 'v8_sota';
   const timeoutMs = 120000;
   const kHeader = Number(cascadeK) > 0 ? String(Math.min(500, Math.round(Number(cascadeK)))) : 'auto';
-  return qbhFetch(
-    '/api/search',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'X-Search-Mode': mode,
-        'X-Cascade-K': kHeader,
-        'X-Query-Options': JSON.stringify({
-          trim_silence: Boolean(queryOptions?.trim_silence),
-          bandpass: Boolean(queryOptions?.bandpass),
-          noise_reduction: Math.max(0, Math.min(1, Number(queryOptions?.noise_reduction) || 0)),
-        }),
+  const request = (options) =>
+    fetchEngine(
+      '/api/search',
+      {
+        method: 'POST',
+        headers: {
+          ...expectedHeaders,
+          'Content-Type': 'application/octet-stream',
+          'X-Search-Mode': mode,
+          'X-Expected-Checkpoint': checkpoint,
+          'X-Expected-Corpus': corpus,
+          'X-Cascade-K': kHeader,
+          'X-Query-Options': JSON.stringify({
+            trim_silence: Boolean(options?.trim_silence),
+            bandpass: Boolean(options?.bandpass),
+            noise_reduction: Math.max(0, Math.min(1, Number(options?.noise_reduction) || 0)),
+          }),
+        },
+        body: fileBuffer,
       },
-      body: fileBuffer,
-    },
-    timeoutMs,
-  );
+      timeoutMs,
+    );
+  let response = await request(queryOptions);
+  if (response.status === 400 && queryOptions.trim_silence)
+    response = await request({ ...queryOptions, trim_silence: false });
+  if (response.ok && (response.data?.checkpoint !== checkpoint || response.data?.corpus_source !== corpus)) {
+    throw new ApiError(409, 'Engine trả kết quả từ model hoặc kho khác.');
+  }
+  return response;
+}
+
+export async function humStatus() {
+  const health = await qbhFetch('/api/indexing-status', {}, 3000);
+  const index = health.data?.indexing;
+  return {
+    online: health.ok,
+    active: Boolean(index?.active),
+    failed: Boolean(index?.error),
+    done: Number(index?.done || 0),
+    total: Number(index?.total || 0),
+  };
 }
 
 export async function qbhHealth() {
@@ -75,7 +107,7 @@ export async function qbhHealth() {
     default_search_mode: 'v8_sota',
     default_cascade_k: Number(config.default_cascade_k) > 0 ? Number(config.default_cascade_k) : null,
     default_query_options: config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 },
-    indexed_tracks: indexedTracks || totalTracks,
+    indexed_tracks: indexedTracks,
     total_tracks: totalTracks,
     engine_label: health.ok ? health.data?.model?.label : null,
   };
@@ -101,20 +133,140 @@ export async function searchHum(user, file, body = {}) {
   const effectiveQueryOptions =
     mode === 'ambient' ? { ...baseQueryOptions, trim_silence: false, noise_reduction: 0 } : baseQueryOptions;
 
-  let pyResp = await callPythonQbh(file.buffer, systemSearchMode, systemCascadeK, effectiveQueryOptions);
-  if (!pyResp.ok && pyResp.status === 400 && effectiveQueryOptions.trim_silence) {
-    pyResp = await callPythonQbh(file.buffer, systemSearchMode, systemCascadeK, {
-      ...effectiveQueryOptions,
-      trim_silence: false,
-    });
-  }
+  const pyResp = await queryHumEngine(
+    file.buffer,
+    systemSearchMode,
+    systemCascadeK,
+    effectiveQueryOptions,
+    activeModel?.checkpoint_file || config.active_model_code,
+    config.active_corpus || 'catalog',
+  );
   if (!pyResp.ok) {
+    if (pyResp.status === 504) throw new ApiError(504, 'Nhận diện quá thời gian chờ. Hãy thử lại với đoạn ngắn hơn.');
     if ([400, 409].includes(pyResp.status)) {
       throw new ApiError(pyResp.status, pyResp.error || 'Không thể xử lý đoạn thu âm.');
     }
     throw new ApiError(503, 'Dịch vụ nhận diện giai điệu tạm thời không khả dụng.');
   }
   const pyResult = pyResp.data;
+  const { formatted, best, topCandidate, minScore, isRecognized, corpusSource } = await resolveHumRanking(pyResult);
+  const modelVersion = pyResult.checkpoint;
+  const latency_ms = Date.now() - startedAt;
+  const isObjectId = (id) => typeof id === 'string' && OBJECT_ID_RE.test(id);
+
+  const log = await HumLog.create({
+    user_id: user?._id || null,
+    mode,
+    duration_ms: durationMs,
+    matched_track_id: best && isObjectId(best.id) ? best.id : null,
+    confidence: topCandidate ? topCandidate.confidence : 0,
+    match_offset_ms: best ? best.match_offset_ms : 0,
+    candidates: formatted.map((c) => ({
+      id: c.id,
+      title: c.title,
+      artist: c.artist,
+      confidence: c.confidence,
+      raw_score: c.raw_score,
+      is_demo_track: Boolean(c.isDemoTrack),
+    })),
+    status: isRecognized ? 'matched' : 'no_match',
+    model_version: modelVersion,
+    search_mode: systemSearchMode,
+    latency_ms,
+    audio_saved: Boolean(user?.hum_history_opt_in !== false && body.save_audio === 'true'),
+  });
+
+  const processedAudioUrl = pyResult?.processed_audio_url
+    ? signHumAudioUrl(
+        `/api/v1/hum/proxy-audio?path=${encodeURIComponent(pyResult.processed_audio_url)}`,
+        pyResult.processed_audio_url,
+      )
+    : '';
+
+  return {
+    log_id: String(log._id),
+    status: log.status,
+    engine_used: true,
+    fallback_reason: null,
+    match_threshold: minScore,
+    corpus_source: corpusSource,
+    model_version: modelVersion,
+    model_name: activeModel?.name || modelVersion,
+    search_mode: systemSearchMode,
+    latency_ms,
+    indexed_count: pyResult.library_size ?? null,
+    processed_audio_url: processedAudioUrl,
+    query_processing: pyResult?.query_processing || null,
+    best_match: best,
+    alternatives: isRecognized ? formatted.slice(1, 20) : formatted.slice(0, 20),
+    top20_results: formatted,
+  };
+}
+
+export async function submitHumFeedback(user, logId, body = {}) {
+  const _id = objectId(logId, 'Hum Log ID');
+  const feedback = choice(body.feedback, 'feedback', ['correct', 'incorrect']);
+  const log = await HumLog.findById(_id);
+  if (!log) throw new ApiError(404, 'Không tìm thấy kết quả nhận diện.');
+  if (log.user_id && (!user || String(log.user_id) !== String(user._id))) {
+    throw new ApiError(403, 'Không có quyền phản hồi bản ghi này.');
+  }
+  log.feedback = feedback;
+  await log.save();
+  return { id: String(log._id), feedback: log.feedback };
+}
+
+export async function humHistory(user) {
+  const logs = await HumLog.find({ user_id: user._id })
+    .populate('matched_track_id', 'title cover_url duration_ms catalog_metadata status deleted_at hum_index_opt_in')
+    .sort({ created_at: -1 })
+    .limit(50)
+    .lean();
+  return logs.map((l) => {
+    const topCandidate = l.candidates?.[0];
+    const mt = l.matched_track_id;
+    const trackVisible = Boolean(mt && mt.status === 'active' && !mt.deleted_at && mt.hum_index_opt_in !== false);
+    return {
+      id: String(l._id),
+      mode: l.mode,
+      duration_ms: l.duration_ms,
+      confidence: l.confidence,
+      match_offset_ms: l.match_offset_ms,
+      status: l.status,
+      feedback: l.feedback,
+      created_at: l.created_at,
+      audio_saved: l.audio_saved,
+      track: trackVisible
+        ? {
+            id: String(mt._id),
+            title: mt.title,
+            cover_url: mt.cover_url,
+            artist: mt.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
+          }
+        : l.status === 'matched' && topCandidate?.is_demo_track === true && topCandidate?.title
+          ? {
+              id: String(topCandidate.id || ''),
+              title: topCandidate.title,
+              cover_url: '/images/catalog-placeholder.svg',
+              artist: topCandidate.artist || 'Thư viện Demo QBH',
+              is_demo_track: true,
+            }
+          : null,
+      alternatives: l.candidates || [],
+    };
+  });
+}
+
+export async function deleteHumHistory(user, id = null) {
+  if (id) {
+    await HumLog.deleteOne({ _id: objectId(id), user_id: user._id });
+  } else {
+    await HumLog.deleteMany({ user_id: user._id });
+  }
+  return null;
+}
+
+export async function resolveHumRanking(pyResult) {
   const ranking = pyResult?.top20_results ?? pyResult?.results;
   if (!Array.isArray(ranking)) {
     throw new ApiError(502, 'Dịch vụ nhận diện trả về kết quả không hợp lệ.');
@@ -123,7 +275,6 @@ export async function searchHum(user, file, body = {}) {
   const corpusSource = pyResult?.corpus_source === 'demo_library' ? 'demo_library' : 'catalog';
   const isDemoCorpus = corpusSource === 'demo_library';
   let candidates = [];
-  const modelVersion = config.active_model_code || pyResult.model_label || 'qbh_final_v8_finetune_best.pth';
   const rawPyCandidates = ranking.slice(0, 20);
   if (
     rawPyCandidates.some(
@@ -137,7 +288,8 @@ export async function searchHum(user, file, body = {}) {
   }
 
   if (rawPyCandidates.length) {
-    const publicFilter = await publicTracks();
+    const needsCatalog = !isDemoCorpus || rawPyCandidates.some((r) => r.catalog_track_id);
+    const publicFilter = needsCatalog ? await publicTracks() : {};
     const eligibleFilter = { ...publicFilter, hum_index_opt_in: { $ne: false } };
 
     const directIds = [
@@ -196,7 +348,7 @@ export async function searchHum(user, file, body = {}) {
         const matched = OBJECT_ID_RE.test(catalogId) ? byId.get(catalogId) : null;
         // Drop catalog candidates that are hidden, banned, deleted, or opted out of hum search
         if (!matched) continue;
-        candidates.push({ track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
+        candidates.push({ source: r, track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
         continue;
       }
 
@@ -208,12 +360,13 @@ export async function searchHum(user, file, body = {}) {
         const fromUniqueMeta = pairKey ? byUniqueTitleArtist.get(pairKey) : null;
         const matched = fromFile || fromUniqueMeta || null;
         if (!matched) continue;
-        candidates.push({ track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
+        candidates.push({ source: r, track: matched, confidence, raw_score: clampedRawScore, match_offset_ms });
         continue;
       }
 
       // Demo corpus only: explicitly marked as demo data
       candidates.push({
+        source: r,
         directItem: {
           id: String(r.song_id || `demo_${idx}`),
           title: parsed.title,
@@ -240,6 +393,10 @@ export async function searchHum(user, file, body = {}) {
       confidence: c.confidence,
       raw_score: Number(c.raw_score.toFixed(4)),
       match_offset_ms: c.match_offset_ms,
+      match_end_ms: Math.round(Number(c.source.match_end || 0) * 1000),
+      excerpt_url: c.source.excerpt_url?.startsWith('/clip/')
+        ? signHumAudioUrl('/api/v1/hum/proxy-audio?path=' + encodeURIComponent(c.source.excerpt_url), c.source.excerpt_url)
+        : null,
     };
   });
 
@@ -247,117 +404,13 @@ export async function searchHum(user, file, body = {}) {
   const minScore = ENV.HUM_MATCH_MIN_SCORE;
   const isRecognized = Boolean(topCandidate && topCandidate.raw_score >= minScore);
   const best = isRecognized ? topCandidate : null;
-  const latency_ms = Date.now() - startedAt;
-  const isObjectId = (id) => typeof id === 'string' && OBJECT_ID_RE.test(id);
-
-  const log = await HumLog.create({
-    user_id: user?._id || null,
-    mode,
-    duration_ms: durationMs,
-    matched_track_id: best && isObjectId(best.id) ? best.id : null,
-    confidence: topCandidate ? topCandidate.confidence : 0,
-    match_offset_ms: best ? best.match_offset_ms : 0,
-    candidates: formatted.map((c) => ({
-      id: c.id,
-      title: c.title,
-      artist: c.artist,
-      confidence: c.confidence,
-      raw_score: c.raw_score,
-      is_demo_track: Boolean(c.isDemoTrack),
-    })),
-    status: isRecognized ? 'matched' : 'no_match',
-    model_version: modelVersion,
-    search_mode: systemSearchMode,
-    latency_ms,
-    audio_saved: Boolean(user?.hum_history_opt_in !== false && body.save_audio === 'true'),
-  });
-
-  const processedAudioUrl = pyResult?.processed_audio_url
-    ? signHumAudioUrl(
-        `/api/v1/hum/proxy-audio?path=${encodeURIComponent(pyResult.processed_audio_url)}`,
-        pyResult.processed_audio_url,
-      )
-    : '';
-
   return {
-    log_id: String(log._id),
-    status: log.status,
-    engine_used: true,
-    fallback_reason: null,
-    match_threshold: minScore,
-    corpus_source: corpusSource,
-    model_version: modelVersion,
-    model_name: activeModel?.name || modelVersion,
-    search_mode: systemSearchMode,
-    latency_ms,
-    indexed_count: pyResult.library_size ?? null,
-    processed_audio_url: processedAudioUrl,
-    query_processing: pyResult?.query_processing || null,
-    best_match: best,
-    alternatives: isRecognized ? formatted.slice(1, 20) : formatted.slice(0, 20),
-    top20_results: formatted,
+    formatted,
+    sources: candidates.map((c) => c.source),
+    best,
+    topCandidate,
+    minScore,
+    isRecognized,
+    corpusSource,
   };
-}
-
-export async function submitHumFeedback(user, logId, body = {}) {
-  const _id = objectId(logId, 'Hum Log ID');
-  const feedback = choice(body.feedback, 'feedback', ['correct', 'incorrect']);
-  const log = await HumLog.findById(_id);
-  if (!log) throw new ApiError(404, 'Không tìm thấy kết quả nhận diện.');
-  if (log.user_id && user && String(log.user_id) !== String(user._id)) {
-    throw new ApiError(403, 'Không có quyền phản hồi bản ghi này.');
-  }
-  log.feedback = feedback;
-  await log.save();
-  return { id: String(log._id), feedback: log.feedback };
-}
-
-export async function humHistory(user) {
-  const logs = await HumLog.find({ user_id: user._id })
-    .populate('matched_track_id', 'title cover_url duration_ms catalog_metadata status deleted_at hum_index_opt_in')
-    .sort({ created_at: -1 })
-    .limit(50)
-    .lean();
-  return logs.map((l) => {
-    const topCandidate = l.candidates?.[0];
-    const mt = l.matched_track_id;
-    const trackVisible = Boolean(mt && mt.status === 'active' && !mt.deleted_at && mt.hum_index_opt_in !== false);
-    return {
-      id: String(l._id),
-      mode: l.mode,
-      duration_ms: l.duration_ms,
-      confidence: l.confidence,
-      match_offset_ms: l.match_offset_ms,
-      status: l.status,
-      feedback: l.feedback,
-      created_at: l.created_at,
-      audio_saved: l.audio_saved,
-      track: trackVisible
-        ? {
-            id: String(mt._id),
-            title: mt.title,
-            cover_url: mt.cover_url,
-            artist: mt.catalog_metadata?.artists?.[0]?.name || 'Nghệ sĩ',
-          }
-        : l.status === 'matched' && topCandidate?.is_demo_track === true && topCandidate?.title
-          ? {
-              id: String(topCandidate.id || ''),
-              title: topCandidate.title,
-              cover_url: '/images/catalog-placeholder.svg',
-              artist: topCandidate.artist || 'Thư viện Demo QBH',
-              is_demo_track: true,
-            }
-          : null,
-      alternatives: l.candidates || [],
-    };
-  });
-}
-
-export async function deleteHumHistory(user, id = null) {
-  if (id) {
-    await HumLog.deleteOne({ _id: objectId(id), user_id: user._id });
-  } else {
-    await HumLog.deleteMany({ user_id: user._id });
-  }
-  return null;
 }

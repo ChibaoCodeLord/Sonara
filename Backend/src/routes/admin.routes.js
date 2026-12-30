@@ -46,10 +46,13 @@ router.get('/media/:token', rateLimit({ limit: 300 }), asyncHandler(streamPrevie
 router.get(
   '/hum/proxy-audio',
   asyncHandler((req, res) => {
-    if (!adminHum.verifyHumAudioSignature(req.query.path, req.query.exp, req.query.sig)) {
+    const lab = req.query.lab === '1';
+    if (
+      !adminHum.verifyHumAudioSignature(lab ? `lab:${req.query.path}` : req.query.path, req.query.exp, req.query.sig)
+    ) {
       return res.status(401).json({ success: false, message: 'Liên kết audio đã hết hạn hoặc không hợp lệ.' });
     }
-    return adminHum.proxyQbhAudio(req.query.path, req, res);
+    return adminHum.proxyQbhAudio(req.query.path, req, res, lab);
   }),
 );
 router.get(
@@ -89,6 +92,7 @@ router.get(
 );
 router.post(
   '/songs',
+  restrictAdminTier('super_admin', 'moderator'),
   receiveTrackUpload,
   respond(
     async (r) => {
@@ -107,6 +111,7 @@ router.post(
 );
 router.patch(
   '/songs/:id',
+  restrictAdminTier('super_admin', 'moderator'),
   receivePlaylistCover,
   respond(async (r) => {
     const files = { cover: r.file ? [r.file] : [] };
@@ -122,6 +127,7 @@ router.patch(
 );
 router.delete(
   '/songs/:id',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => moderation.editTrack(r.user, r.params.id, r.body || {}, true)),
 );
 router.post(
@@ -154,6 +160,7 @@ for (const [path, kind] of [
   );
   router.post(
     '/' + path,
+    restrictAdminTier('super_admin', 'moderator'),
     respond((r) => entities.editEntity(r.user, kind, null, r.body), 201),
   );
   router.get(
@@ -162,6 +169,7 @@ for (const [path, kind] of [
   );
   router.patch(
     '/' + path + '/:id',
+    restrictAdminTier('super_admin', 'moderator'),
     respond((r) => entities.editEntity(r.user, kind, r.params.id, r.body)),
   );
 }
@@ -171,10 +179,12 @@ router.get(
 );
 router.post(
   '/genres',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => entities.editGenre(r.user, null, r.body), 201),
 );
 router.patch(
   '/genres/:slug',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => entities.editGenre(r.user, r.params.slug, r.body)),
 );
 router.get(
@@ -187,10 +197,12 @@ router.get(
 );
 router.patch(
   '/users/:id',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => users.mutateUser(r.user, r.params.id, r.body)),
 );
 router.post(
   '/users/:id/revoke-sessions',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => users.mutateUser(r.user, r.params.id, r.body, true)),
 );
 router.get(
@@ -203,6 +215,7 @@ router.get(
 );
 router.post(
   '/audio-audits',
+  restrictAdminTier('super_admin', 'moderator'),
   rateLimit({ limit: 5 }),
   respond((r) => ops.startAudit(r.user, r.body), 202),
 );
@@ -248,6 +261,7 @@ router.get(
 );
 router.post(
   '/artists/merge',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => platform.mergeArtists(r.user, r.body)),
 );
 router.get(
@@ -256,6 +270,7 @@ router.get(
 );
 router.patch(
   '/dmca/:id',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => platform.resolveDmca(r.user, r.params.id, r.body)),
 );
 router.get(
@@ -268,31 +283,38 @@ router.get(
 );
 router.post(
   '/hum/models/sync',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.syncAndCleanModels(r.user)),
 );
 router.post(
   '/hum/models/activate-best',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.activateBestModel(r.user)),
 );
 router.post(
   '/hum/models',
+  restrictAdminTier('super_admin'),
   receiveQbhModelUpload,
   respond((r) => adminHum.createQbhModel(r.user, r.body, r.file), 201),
 );
 router.patch(
   '/hum/models/:id',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.updateQbhModel(r.user, r.params.id, r.body)),
 );
 router.delete(
   '/hum/models/:id',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.deleteQbhModel(r.user, r.params.id)),
 );
 router.post(
   '/hum/models/:id/activate',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.activateSystemModel(r.user, r.params.id, r.body)),
 );
 router.post(
   '/hum/corpus',
+  restrictAdminTier('super_admin'),
   respond((r) => adminHum.setSystemCorpus(r.user, r.body)),
 );
 router.get(
@@ -305,19 +327,23 @@ router.get(
 );
 router.post(
   '/hum/index-batch',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => adminHum.indexBatch(r.user, r.body)),
 );
 router.post(
   '/hum/remove-embedding',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => adminHum.indexBatch(r.user, { ...r.body, mode: 'unindex' })),
 );
 router.post(
   '/hum/songs/upload',
+  restrictAdminTier('super_admin', 'moderator'),
   receiveQbhSongsUpload,
   respond((r) => adminHum.uploadDemoSongs(r.user, r.files, r.body), 201),
 );
 router.post(
   '/hum/reindex',
+  restrictAdminTier('super_admin', 'moderator'),
   respond(() => adminHum.qbhFetch('/api/reindex', { method: 'POST' }, 25000)),
 );
 router.post(
@@ -339,6 +365,7 @@ router.get(
 );
 router.post(
   '/youtube/jobs',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => adminYoutube.createYoutubeJob(r.user, r.body), 202),
 );
 router.get(
@@ -347,10 +374,12 @@ router.get(
 );
 router.delete(
   '/youtube/jobs/:id',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => adminYoutube.removeYoutubeJob(r.user, r.params.id)),
 );
 router.post(
   '/youtube/jobs/:id/send-to-embedding',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => adminYoutube.sendYoutubeJobToEmbedding(r.user, r.params.id, r.body)),
 );
 router.get(
@@ -387,6 +416,7 @@ router.get(
 );
 router.patch(
   '/home-layout',
+  restrictAdminTier('super_admin', 'moderator'),
   respond((r) => platform.updateHomeLayout(r.user, r.body)),
 );
 router.get(

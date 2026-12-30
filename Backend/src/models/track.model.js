@@ -107,6 +107,8 @@ const trackSchema = new mongoose.Schema(
     scheduled_release_at: { type: Date, default: null },
     hum_index_opt_in: { type: Boolean, default: true },
     qbh_indexed: { type: Boolean, default: false, index: true },
+    qbh_index_job: { type: String, default: '' },
+    qbh_index_status: { type: String, enum: ['idle', 'pending', 'ready', 'failed'] },
     qbh_indexed_at: { type: Date, default: null },
     qbh_model_code: { type: String, default: '' },
     qbh_source_file: { type: String, default: '' },

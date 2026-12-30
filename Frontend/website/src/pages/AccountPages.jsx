@@ -43,10 +43,54 @@ function SettingSwitch({ label, description, settingKey }) {
 
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const tab = ['account', 'playback', 'appearance', 'privacy', 'devices', 'notifications', 'billing'].includes(params.get('tab')) ? params.get('tab') : 'account';
   const app = useAppStore();
   const profile = app.profile;
   const currentPlan = plans.find(item => item.id === app.demoPlan) || plans[0];
+
+  const [showPwForm, setShowPwForm] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+
+  const submitPasswordChange = async (e) => {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess('');
+    if (!app.session || app.session.demo) {
+      setPwError('Bạn cần đăng nhập tài khoản thật để đổi mật khẩu.');
+      return;
+    }
+    if (newPw.length < 8) {
+      setPwError('Mật khẩu mới cần ít nhất 8 ký tự.');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwError('Mật khẩu nhập lại chưa khớp.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await apiRequest('/auth/change-password', {
+        method: 'POST',
+        body: { current_password: curPw, new_password: newPw },
+      });
+      setCurPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setShowPwForm(false);
+      app.signOut();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      setPwError(err?.message || 'Không đổi được mật khẩu. Vui lòng kiểm tra lại mật khẩu hiện tại.');
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const tabs = [
     { id: 'account', name: 'Tài khoản', icon: User },
@@ -84,8 +128,39 @@ export function SettingsPage() {
               </div>
               <div className="ui-actions">
                 <button type="button" className="ui-button ui-button-secondary" onClick={() => app.openDialog('edit-profile')}>Chỉnh sửa hồ sơ</button>
-                <Link className="ui-text-link" to="/reset-password">Đổi mật khẩu</Link>
+                {app.session && !app.session.demo && (
+                  <button
+                    type="button"
+                    className="ui-button ui-button-secondary"
+                    onClick={() => { setShowPwForm(v => !v); setPwError(''); setPwSuccess(''); }}
+                  >
+                    {showPwForm ? 'Đóng đổi mật khẩu' : 'Đổi mật khẩu'}
+                  </button>
+                )}
               </div>
+              {showPwForm && (
+                <form onSubmit={submitPasswordChange} className="p-4 rounded-[10px] border border-sonara-border bg-sonara-elevated space-y-3">
+                  <h4 className="text-[14px] font-semibold">Đổi mật khẩu đăng nhập</h4>
+                  <label className="ui-label">
+                    Mật khẩu hiện tại
+                    <input type="password" required autoComplete="current-password" className="ui-field" value={curPw} onChange={e => setCurPw(e.target.value)} disabled={pwBusy} />
+                  </label>
+                  <label className="ui-label">
+                    Mật khẩu mới (tối thiểu 8 ký tự)
+                    <input type="password" required minLength={8} autoComplete="new-password" className="ui-field" value={newPw} onChange={e => setNewPw(e.target.value)} disabled={pwBusy} />
+                  </label>
+                  <label className="ui-label">
+                    Nhập lại mật khẩu mới
+                    <input type="password" required minLength={8} autoComplete="new-password" className="ui-field" value={confirmPw} onChange={e => setConfirmPw(e.target.value)} disabled={pwBusy} />
+                  </label>
+                  {pwError && <div className="ui-error"><AlertTriangle size={15} /><span>{pwError}</span></div>}
+                  {pwSuccess && <p className="text-[13px] text-sonara-success">{pwSuccess}</p>}
+                  <div className="ui-actions">
+                    <button type="submit" disabled={pwBusy} className="ui-button">{pwBusy ? 'Đang cập nhật…' : 'Lưu mật khẩu mới'}</button>
+                    <button type="button" disabled={pwBusy} className="ui-button ui-button-secondary" onClick={() => setShowPwForm(false)}>Hủy</button>
+                  </div>
+                </form>
+              )}
               <label className="ui-label pt-2">
                 Ngôn ngữ hiển thị
                 <select className="ui-field" value={app.settings.language} onChange={e => app.updateSettings({ language: e.target.value })}>

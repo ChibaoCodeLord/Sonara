@@ -16,6 +16,22 @@ from qbh_ml.retrieval.neural_reranker import NeuralReranker
 
 
 class TestDemoMergedModules(unittest.TestCase):
+    def test_serving_denoise_with_high_snr_and_muted_edges(self):
+        from src.audio.query_processing import process_query as process_serving
+
+        t = np.arange(80000) / 16000
+        voice = 0.5 * np.sin(2 * np.pi * 220 * t)
+        voice[t < 1.5] = 0
+        wave = voice + np.random.default_rng(42).normal(0, 0.007, len(t))
+        wave[:16000] = 0
+        levels = []
+        for strength in (0, 0.4, 0.85):
+            audio, _ = process_serving(wave, {'noise_reduction': strength})
+            levels.append(np.std(audio[17500:22500]) / np.std(audio[32000:]))
+            self.assertGreater(np.corrcoef(audio[32000:], voice[32000:])[0, 1], 0.99)
+        self.assertLess(levels[1], levels[0] * 0.8)
+        self.assertLess(levels[2], levels[1])
+
     def test_query_dsp(self):
         sr = 16000
         t = np.linspace(0, 4.0, sr * 4, dtype=np.float32)

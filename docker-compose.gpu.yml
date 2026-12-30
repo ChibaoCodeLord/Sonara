@@ -1,9 +1,11 @@
 services:
   qbh:
-    deploy:
+    deploy: &qbh-gpu
       resources:
         reservations:
           devices:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+  qbh-lab:
+    deploy: *qbh-gpu

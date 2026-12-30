@@ -9,6 +9,7 @@ import { transaction } from '../../utils/transaction.js';
 import { activeCatalogSetting, publicTrackFilter } from '../catalog/catalogPolicy.service.js';
 import { getPublicTrack } from '../media/track.service.js';
 import { pageInfo } from '../catalog/catalogBrowse.service.js';
+import { purgeCatalogTrackFromHumIndex } from '../hum/qbhLibrary.service.js';
 
 export async function touchCatalog(session) {
   const settings = await activeCatalogSetting(),
@@ -71,7 +72,8 @@ export async function editTrack(user, id, body = {}, remove = false, options = {
     !options.coverUrl
   )
     throw new ApiError(400, 'Không có metadata cập nhật hợp lệ.');
-  return transaction(async (session) => {
+  let purgeTarget = null;
+  const result = await transaction(async (session) => {
     const track = await Track.findById(_id).session(session);
     if (!track) throw new ApiError(404, 'Không tìm thấy bài hát.');
     const before = auditSnapshot(track);
@@ -81,8 +83,28 @@ export async function editTrack(user, id, body = {}, remove = false, options = {
         (track.revision || 0)
     )
       throw new ApiError(409, 'Bài hát đã thay đổi. Hãy tải lại.');
-    if (remove) track.set({ status: 'hidden', moderation_status: 'ARCHIVED', deleted_at: new Date() });
-    else track.set(update);
+    const becomingHidden = remove || (update.status !== undefined && update.status !== 'active');
+    if (becomingHidden && track.qbh_indexed) {
+      purgeTarget = { _id: track._id, source_key: track.source_key };
+    }
+    if (remove) {
+      track.set({
+        status: 'hidden',
+        moderation_status: 'ARCHIVED',
+        deleted_at: new Date(),
+        qbh_indexed: false,
+        qbh_indexed_at: null,
+        qbh_model_code: '',
+        qbh_source_file: '',
+      });
+    } else {
+      track.set({
+        ...update,
+        ...(becomingHidden
+          ? { qbh_indexed: false, qbh_indexed_at: null, qbh_model_code: '', qbh_source_file: '' }
+          : {}),
+      });
+    }
     if (artistNames) {
       const artists = [];
       for (const name of [...new Set(artistNames)]) {
@@ -125,6 +147,8 @@ export async function editTrack(user, id, body = {}, remove = false, options = {
     );
     return { id: String(_id), ...after };
   });
+  if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  return result;
 }
 export async function submitReport(user, id, body) {
   const track = await getPublicTrack(id),
@@ -174,7 +198,8 @@ export async function resolveReport(user, id, body) {
       body.resolution_note === undefined ? '' : text(body.resolution_note, 'resolution_note', { min: 0, max: 2000 }),
     hide = body.hide_track === undefined ? false : boolean(body.hide_track, 'hide_track');
   if (hide && status !== 'RESOLVED') throw new ApiError(400, 'Chỉ gỡ bài khi chấp nhận báo cáo.');
-  return transaction(async (session) => {
+  let purgeTarget = null;
+  const result = await transaction(async (session) => {
     const row = await ContentReport.findById(_id).session(session);
     if (!row) throw new ApiError(404, 'Không tìm thấy báo cáo.');
     if (row.status !== 'PENDING') throw new ApiError(409, 'Báo cáo đã được xử lý.');
@@ -184,7 +209,16 @@ export async function resolveReport(user, id, body) {
       const track = await Track.findById(row.track_id).session(session);
       if (!track) throw new ApiError(404, 'Không tìm thấy bài hát của báo cáo.');
       const before = auditSnapshot(track);
-      track.set({ status: 'hidden', moderation_status: 'BANNED', revision: (track.revision || 0) + 1 });
+      if (track.qbh_indexed) purgeTarget = { _id: track._id, source_key: track.source_key };
+      track.set({
+        status: 'hidden',
+        moderation_status: 'BANNED',
+        revision: (track.revision || 0) + 1,
+        qbh_indexed: false,
+        qbh_indexed_at: null,
+        qbh_model_code: '',
+        qbh_source_file: '',
+      });
       await track.save({ session });
       await touchCatalog(session);
       await AdminAuditLog.create(
@@ -216,6 +250,8 @@ export async function resolveReport(user, id, body) {
     );
     return { id: String(_id), status };
   });
+  if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  return result;
 }
 export async function auditLogs(query) {
   const { page, limit } = pagination(query),

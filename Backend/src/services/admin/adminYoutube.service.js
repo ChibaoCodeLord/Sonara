@@ -7,8 +7,8 @@ import { ApiError } from '../../utils/apiError.js';
 import { choice } from '../../utils/validation.js';
 import { touchCatalog } from './moderation.service.js';
 import { MediaImports, runCommand } from '../media/mediaImport.service.js';
-import { ensureQbhSetup } from '../hum/qbhModels.service.js';
-import { qbhFetch, signHumAudioUrl } from '../hum/qbhClient.service.js';
+import { triggerEmbedFiles } from '../hum/qbhLibrary.service.js';
+import { signHumAudioUrl } from '../hum/qbhClient.service.js';
 
 function resolveVenvPython() {
   const candidates = [
@@ -55,9 +55,7 @@ function ensureInit() {
 function serializeJob(job) {
   if (!job) return null;
   const isReady = job.status === 'ready';
-  const audioUrl = isReady
-    ? signHumAudioUrl(`/api/v1/admin/youtube/jobs/${job.id}/audio`, `yt:${job.id}`)
-    : '';
+  const audioUrl = isReady ? signHumAudioUrl(`/api/v1/admin/youtube/jobs/${job.id}/audio`, `yt:${job.id}`) : '';
   const downloadUrl = isReady
     ? signHumAudioUrl(`/api/v1/admin/youtube/jobs/${job.id}/audio?download=1`, `yt:${job.id}`)
     : '';
@@ -187,28 +185,6 @@ async function writeManifest(manifest) {
   await fsp.rename(tmp, dest);
 }
 
-async function triggerEmbed(corpusSource, filename) {
-  const res = await qbhFetch(
-    '/api/embed-files',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ corpus_source: corpusSource, filenames: [filename], background: true }),
-    },
-    8000,
-  );
-  if (res.ok || res.status !== 404) return res;
-  return qbhFetch(
-    '/api/corpus',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ corpus_source: corpusSource, background: true }),
-    },
-    8000,
-  );
-}
-
 export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
   await ensureInit();
   const job = manager.get(id);
@@ -216,15 +192,17 @@ export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
     throw new ApiError(400, 'Chỉ có thể đẩy bài hát đã chuyển đổi sang MP3 thành công.');
   }
   const targetCorpus = choice(body.target_corpus || 'catalog', 'target_corpus', ['catalog', 'demo_library']);
-  const title = String(body.title || job.title || 'YouTube audio').trim().slice(0, 200);
-  const artistName = String(body.artist || job.artist || 'YouTube').trim().slice(0, 120);
+  const title = String(body.title || job.title || 'YouTube audio')
+    .trim()
+    .slice(0, 200);
+  const artistName = String(body.artist || job.artist || 'YouTube')
+    .trim()
+    .slice(0, 120);
   const genre = String(body.genre || 'V-Pop').trim() || 'V-Pop';
   const srcFile = manager.audioPath(id);
   const srcStat = await fsp.stat(srcFile).catch(() => null);
   if (!srcStat?.isFile()) throw new ApiError(404, 'Không tìm thấy tệp MP3 nguồn.');
 
-  const { config } = await ensureQbhSetup();
-  const now = new Date();
   const artist = await Artist.findOneAndUpdate(
     { name: artistName },
     { $setOnInsert: { name: artistName, verified: false } },
@@ -247,9 +225,7 @@ export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
       moderation_status: 'PUBLISHED',
       review_status: 'PUBLISHED',
       hum_index_opt_in: true,
-      qbh_indexed: true,
-      qbh_indexed_at: now,
-      qbh_model_code: config.active_model_code,
+      qbh_indexed: false,
       qbh_source_file: '',
     });
     const trackId = String(track._id);
@@ -261,7 +237,13 @@ export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
       { $set: { source_key: `hum_upload:${destFilename}`, qbh_source_file: destFilename, audio_url: publicAudioUrl } },
     );
     const manifest = await readManifest();
-    manifest[trackId] = { track_id: trackId, title, artist: artistName, audio_url: publicAudioUrl, filename: destFilename };
+    manifest[trackId] = {
+      track_id: trackId,
+      title,
+      artist: artistName,
+      audio_url: publicAudioUrl,
+      filename: destFilename,
+    };
     await writeManifest(manifest);
     await HumSystemConfig.updateOne({ _id: 'default' }, { $set: { active_corpus: 'catalog' } });
   } else {
@@ -282,9 +264,7 @@ export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
       moderation_status: 'PUBLISHED',
       review_status: 'PUBLISHED',
       hum_index_opt_in: true,
-      qbh_indexed: true,
-      qbh_indexed_at: now,
-      qbh_model_code: config.active_model_code,
+      qbh_indexed: false,
       qbh_source_file: destFilename,
     });
   }
@@ -295,7 +275,7 @@ export async function sendYoutubeJobToEmbedding(actor, id, body = {}) {
     { upsert: true },
   );
   await touchCatalog();
-  const py = await triggerEmbed(targetCorpus, destFilename);
+  const py = await triggerEmbedFiles(targetCorpus, [destFilename]);
 
   job.embeddedTrackId = String(track._id);
   job.embeddedCorpus = targetCorpus;

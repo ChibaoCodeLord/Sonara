@@ -1,77 +1,60 @@
-import { Track, HumLog, QbhModel, AdminAuditLog } from '../../models/index.js';
+import { HumLog, QbhModel, AdminAuditLog } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
 import { choice } from '../../utils/validation.js';
-import { enrichTracks } from '../media/track.service.js';
-import { VALID_CORPORA, VALID_MODES, qbhFetch, signHumAudioUrl } from './qbhClient.service.js';
+import { VALID_CORPORA, VALID_MODES, qbhFetch, labFetch, signHumAudioUrl } from './qbhClient.service.js';
+import { resolveHumRanking, queryHumEngine } from './hum.service.js';
 import { ensureQbhSetup } from './qbhModels.service.js';
 
-async function enrichPyMatches(items, corpusSource) {
-  const trackIds = Array.from(new Set(items.map((i) => i.catalog_track_id).filter(Boolean)));
-  let trackById = new Map();
-  if (trackIds.length) {
-    const docs = await Track.find({ _id: { $in: trackIds }, deleted_at: null }).lean();
-    const enrichedDocs = docs.length ? await enrichTracks(docs) : [];
-    trackById = new Map(enrichedDocs.map((d) => [String(d.databaseId || d.id), d]));
-  }
-  return items.map((item) => {
-    const dbTrack = item.catalog_track_id ? trackById.get(String(item.catalog_track_id)) : null;
+function labRanking(formatted, sources, corpusSource) {
+  return formatted.map((track, i) => {
+    const source = sources[i];
     return {
-      ...item,
+      ...source,
+      ...track,
       corpus_source: corpusSource,
-      catalog_track_id: item.catalog_track_id || (dbTrack ? String(dbTrack.databaseId || dbTrack.id) : null),
-      title: dbTrack ? `${dbTrack.title}${dbTrack.artist ? ` — ${dbTrack.artist}` : ''}` : item.title,
-      artist: dbTrack?.artist || item.artist || '',
-      cover_url: dbTrack?.coverUrl || '',
-      excerpt_url: item.excerpt_url
+      catalog_track_id: track.isDemoTrack ? null : track.id,
+      excerpt_url: source.excerpt_url
         ? signHumAudioUrl(
-            `/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(item.excerpt_url)}`,
-            item.excerpt_url,
+            `/api/v1/admin/hum/proxy-audio?lab=1&path=${encodeURIComponent(source.excerpt_url)}`,
+            `lab:${source.excerpt_url}`,
           )
-        : dbTrack?.audioUrl || dbTrack?.previewUrl || '',
+        : track.audioUrl || '',
     };
   });
 }
 
-async function ensurePythonSyncedForTest(modelCode, corpusSource) {
-  const st = await qbhFetch('/api/state', {}, 2000);
-  if (!st.ok || !st.data) return st;
+async function resolveCheckpoint(modelCode) {
+  const model = await QbhModel.findOne({ $or: [{ code: modelCode }, { checkpoint_file: modelCode }] }).lean();
+  if (!model?.checkpoint_file) throw new ApiError(409, 'Không tìm thấy checkpoint đã chọn.');
+  return model.checkpoint_file;
+}
 
-  const targetModel = modelCode
-    ? await QbhModel.findOne({ $or: [{ code: modelCode }, { checkpoint_file: modelCode }] }).lean()
-    : null;
-  const needModelSwap = Boolean(
-    targetModel?.checkpoint_file && st.data?.model?.checkpoint !== targetModel.checkpoint_file,
+async function prepareLab(checkpoint, corpus) {
+  if (!process.env.QBH_LAB_URL) return {};
+  const [state, serving] = await Promise.all([labFetch('/health', {}, 5000), qbhFetch('/health', {}, 5000)]);
+  if (!state.ok) throw new ApiError(503, 'Engine Workbench chưa sẵn sàng.');
+  const reference = serving.data;
+  const sameConfig = reference?.model?.checkpoint === checkpoint && reference?.corpus_source === corpus;
+  const revision = sameConfig ? reference.model.index_revision : null;
+  const expected = revision ? { 'X-Expected-Index': revision } : {};
+  if (sameConfig && (reference.indexing?.active || !revision))
+    throw new ApiError(409, 'Chỉ mục phục vụ người nghe chưa sẵn sàng để đối chiếu.');
+  if (state.data?.indexing?.active) throw new ApiError(409, 'Workbench đang lập chỉ mục.');
+  const refresh = Boolean(revision && state.data?.model?.index_revision !== revision);
+  if (!refresh && state.data?.model?.checkpoint === checkpoint && state.data?.corpus_source === corpus) return expected;
+  const result = await labFetch(
+    '/api/lab-prepare',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: checkpoint, corpus_source: corpus, refresh_index: refresh, background: true }),
+    },
+    120000,
   );
-  const needCorpusSwap = (st.data?.corpus_source || 'catalog') !== corpusSource;
-
-  if (needModelSwap) {
-    await qbhFetch(
-      '/api/model',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: targetModel.checkpoint_file,
-          corpus_source: corpusSource,
-          background: true,
-        }),
-      },
-      10000,
-    );
-    await new Promise((r) => setTimeout(r, 400));
-  } else if (needCorpusSwap) {
-    await qbhFetch(
-      '/api/corpus',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ corpus_source: corpusSource, background: true }),
-      },
-      8000,
-    );
-    await new Promise((r) => setTimeout(r, 350));
-  }
-  return qbhFetch('/api/state', {}, 2000);
+  if (!result.ok) throw new ApiError(result.status || 503, result.error || 'Không thể chuẩn bị engine Workbench.');
+  if (result.data?.indexing?.active || (revision && result.data?.model?.index_revision !== revision))
+    throw new ApiError(409, 'Workbench đang đồng bộ chỉ mục. Thử lại khi hoàn tất.');
+  return expected;
 }
 
 export async function adminTestSearch(actor, file, body = {}) {
@@ -84,9 +67,7 @@ export async function adminTestSearch(actor, file, body = {}) {
   const corpusSource = VALID_CORPORA.includes(body.corpus_source)
     ? body.corpus_source
     : config.active_corpus || 'catalog';
-  const searchMode = VALID_MODES.includes(body.search_mode)
-    ? body.search_mode
-    : config.default_search_mode || 'v8_sota';
+  const searchMode = VALID_MODES.includes(body.search_mode) ? body.search_mode : 'v8_sota';
   const rawCascadeK =
     body.cascade_k !== undefined && body.cascade_k !== null && String(body.cascade_k).trim() !== ''
       ? String(body.cascade_k).trim()
@@ -112,26 +93,18 @@ export async function adminTestSearch(actor, file, body = {}) {
         })()
       : body.query_options || {};
 
-  await ensurePythonSyncedForTest(modelCode, corpusSource);
-
-  const pyTimeoutMs = 120000;
-  const pyResp = await qbhFetch(
-    '/api/search',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': file.mimetype || 'application/octet-stream',
-        'X-Search-Mode': searchMode,
-        'X-Cascade-K': cascadeK > 0 ? String(cascadeK) : 'auto',
-        'X-Query-Options': JSON.stringify({
-          trim_silence: Boolean(queryOptions.trim_silence),
-          bandpass: Boolean(queryOptions.bandpass),
-          noise_reduction: Number(queryOptions.noise_reduction) || 0,
-        }),
-      },
-      body: file.buffer,
-    },
-    pyTimeoutMs,
+  const checkpoint = await resolveCheckpoint(modelCode);
+  const expected = await prepareLab(checkpoint, corpusSource);
+  const defaults = config.default_query_options || { trim_silence: true, bandpass: true, noise_reduction: 0.4 };
+  const pyResp = await queryHumEngine(
+    file.buffer,
+    searchMode,
+    cascadeK,
+    { ...defaults, ...queryOptions },
+    checkpoint,
+    corpusSource,
+    labFetch,
+    expected,
   );
 
   if (!pyResp.ok && (pyResp.status === 400 || pyResp.status === 409)) {
@@ -140,23 +113,28 @@ export async function adminTestSearch(actor, file, body = {}) {
 
   if (pyResp.ok && pyResp.data?.results) {
     const pyData = pyResp.data;
-    const rewrittenTop20 = await enrichPyMatches(
-      pyData.top20_results || pyData.results || [],
-      pyData.corpus_source || corpusSource,
-    );
+    const { formatted, sources, best, minScore, topCandidate } = await resolveHumRanking(pyData);
+    const rewrittenTop20 = labRanking(formatted, sources, corpusSource);
     const rewrittenResults = rewrittenTop20.slice(0, 5);
-    const top1 = rewrittenResults[0] || null;
+    const status = best ? 'matched' : 'no_match';
     const durationMs = Math.round((pyData.query_seconds || 8) * 1000);
     const log = await HumLog.create({
       user_id: actor._id,
       mode: 'hum',
       duration_ms: durationMs,
-      matched_track_id: top1?.catalog_track_id || null,
-      confidence: top1 ? Math.round(top1.confidence_score ?? (top1.rank_score ?? 0) * 100) : 0,
-      match_offset_ms: top1 ? Math.round((top1.match_start || 0) * 1000) : 0,
-      candidates: rewrittenResults.map((r) => ({ id: r.song_id, title: r.title, score: r.rank_score })),
-      status: rewrittenResults.length ? 'matched' : 'no_match',
-      model_version: modelCode,
+      matched_track_id: best && !best.isDemoTrack ? best.id : null,
+      confidence: topCandidate?.confidence ?? 0,
+      match_offset_ms: best?.match_offset_ms ?? 0,
+      candidates: formatted.map((r) => ({
+        id: r.id,
+        title: r.title,
+        artist: r.artist,
+        confidence: r.confidence,
+        raw_score: r.raw_score,
+        is_demo_track: Boolean(r.isDemoTrack),
+      })),
+      status,
+      model_version: pyData.checkpoint,
       search_mode: pyData.search_mode || searchMode,
       is_admin_test: true,
       ranking_diagnostics: pyData.ranking_diagnostics || null,
@@ -166,6 +144,10 @@ export async function adminTestSearch(actor, file, body = {}) {
 
     return {
       ...pyData,
+      status,
+      best_match: best,
+      match_threshold: minScore,
+      model_version: pyData.checkpoint,
       corpus_source: pyData.corpus_source || corpusSource,
       engine_source: 'python_qbh_live',
       log_id: String(log._id),
@@ -173,8 +155,8 @@ export async function adminTestSearch(actor, file, body = {}) {
       top20_results: rewrittenTop20,
       processed_audio_url: pyData.processed_audio_url
         ? signHumAudioUrl(
-            `/api/v1/admin/hum/proxy-audio?path=${encodeURIComponent(pyData.processed_audio_url)}`,
-            pyData.processed_audio_url,
+            `/api/v1/admin/hum/proxy-audio?lab=1&path=${encodeURIComponent(pyData.processed_audio_url)}`,
+            `lab:${pyData.processed_audio_url}`,
           )
         : '',
     };
@@ -193,15 +175,24 @@ export async function adminSelfTest(body = {}) {
     ? body.corpus_source
     : config.active_corpus || 'catalog';
 
-  await ensurePythonSyncedForTest(body?.model_code || config.active_model_code, corpusSource);
-  const py = await qbhFetch('/api/self-test', { method: 'POST' }, 20000);
+  const checkpoint = await resolveCheckpoint(body?.model_code || config.active_model_code);
+  const expected = await prepareLab(checkpoint, corpusSource);
+  const py = await labFetch(
+    '/api/self-test',
+    {
+      method: 'POST',
+      headers: { ...expected, 'X-Expected-Corpus': corpusSource, 'X-Expected-Checkpoint': checkpoint },
+    },
+    20000,
+  );
   if (py.ok && py.data) {
-    const rewrittenTop20 = await enrichPyMatches(
-      py.data.top20_results || py.data.results || [],
-      py.data.corpus_source || corpusSource,
-    );
+    const { formatted, sources, best, minScore } = await resolveHumRanking(py.data);
+    const rewrittenTop20 = labRanking(formatted, sources, corpusSource);
     return {
       ...py.data,
+      status: best ? 'matched' : 'no_match',
+      best_match: best,
+      match_threshold: minScore,
       corpus_source: py.data.corpus_source || corpusSource,
       engine_source: 'python_qbh_live',
       results: rewrittenTop20.slice(0, 5),
@@ -222,7 +213,7 @@ export async function adminSaveFeedback(actor, body = {}) {
 
   let pySaved = false;
   if (body.search_id && !/^[a-f\d]{24}$/i.test(String(body.search_id))) {
-    const py = await qbhFetch(
+    const py = await labFetch(
       '/api/feedback',
       {
         method: 'POST',

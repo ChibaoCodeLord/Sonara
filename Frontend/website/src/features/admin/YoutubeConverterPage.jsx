@@ -147,7 +147,7 @@ export function YoutubeConverterPage() {
         },
       });
       notice(
-        `Đã đẩy "${embedTitle.trim() || embedTarget.title}" sang ${embedCorpus === 'catalog' ? 'Catalog DB MongoDB' : 'Thư viện Demo'} và bắt đầu embedding${res.engine_synced ? '.' : ' (chờ engine QBH online).'}`
+        `Đã đẩy "${embedTitle.trim() || embedTarget.title}" sang ${embedCorpus === 'catalog' ? 'Catalog DB MongoDB' : 'Thư viện Demo'} · ${res.engine_synced ? 'đã lập chỉ mục.' : 'engine chưa xác nhận embedding.'}`
       );
       setEmbedTarget(null);
       await fetchStatus({ silent: true });

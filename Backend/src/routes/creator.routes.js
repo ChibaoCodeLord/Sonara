@@ -1,12 +1,26 @@
 import { Router } from 'express';
+import { FeatureFlag } from '../models/index.js';
 import { protect, restrictTo } from '../middlewares/auth.middleware.js';
 import { receiveTrackUpload } from '../middlewares/upload.middleware.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { ApiError } from '../utils/apiError.js';
 import { respond } from '../utils/respond.js';
 import * as creator from '../services/creator/creator.service.js';
 import { cleanupUploads } from '../services/admin/adminUpload.service.js';
 
 const router = Router();
-router.use(protect);
+router.use(
+  protect,
+  asyncHandler(async (req, _res, next) => {
+    if (req.user?.role !== 'admin') {
+      const flag = await FeatureFlag.findOne({ key: 'creator_studio' }).select('enabled').lean();
+      if (flag && flag.enabled === false) {
+        throw new ApiError(503, 'Cổng Creator Studio đang tạm bảo trì.');
+      }
+    }
+    next();
+  }),
+);
 
 // Onboarding & Claim endpoints open to any authenticated listener applying to become a Creator
 router.post(

@@ -4,7 +4,13 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { User, UserSession, LikedTrack, Track } from '../../models/index.js';
 import { ApiError } from '../../utils/apiError.js';
 import { ENV } from '../../config/env.js';
-import { email as parseEmail, password as parsePassword, text, sanitizeText } from '../../utils/validation.js';
+import {
+  email as parseEmail,
+  password as parsePassword,
+  text,
+  sanitizeText,
+  safeMediaUrl,
+} from '../../utils/validation.js';
 import { transaction } from '../../utils/transaction.js';
 import { ADMIN_LOCK_MINUTES, isValidAdminTier, verifyOtpCode } from '../../utils/adminAuth.js';
 import { publicTracks } from '../catalog/catalogPolicy.service.js';
@@ -223,8 +229,9 @@ export async function updateProfile(userId, body = {}) {
   if (body.name !== undefined || body.display_name !== undefined)
     update.display_name = sanitizeText(text(body.name ?? body.display_name, 'Tên hiển thị', { max: 50 }));
   if (body.bio !== undefined) update.bio = sanitizeText(text(body.bio, 'Giới thiệu', { min: 0, max: 300 }));
-  if (body.avatar_url !== undefined && typeof body.avatar_url === 'string' && body.avatar_url.length <= 500000)
-    update.avatar_url = body.avatar_url;
+  if (body.avatar_url !== undefined) {
+    update.avatar_url = safeMediaUrl(body.avatar_url, 'avatar_url', { allowDataImage: true, maxDataLength: 350000 });
+  }
   if (body.hum_history_opt_in !== undefined) update.hum_history_opt_in = Boolean(body.hum_history_opt_in);
   if (body.country !== undefined) {
     const country = text(body.country, 'country', { min: 2, max: 2 }).toUpperCase();

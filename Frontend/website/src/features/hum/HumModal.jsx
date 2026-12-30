@@ -55,6 +55,32 @@ export function HumModal() {
     return () => { active = false; };
   }, [isHumModalOpen]);
 
+  const [engine, setEngine] = useState(null);
+  const [retryAudio, setRetryAudio] = useState(null);
+  const checking = isHumModalOpen && (viewState === 'intro' || viewState === 'error');
+  useEffect(() => {
+    if (!checking) return;
+    const controller = new AbortController();
+    let timer;
+    async function poll() {
+      const status = await apiRequest('/hum/status', { signal: controller.signal })
+        .catch(() => ({ online: false }));
+      if (controller.signal.aborted) return;
+      setEngine(status);
+      const ready = status?.online && !status.active && !status.failed;
+      timer = setTimeout(poll, ready ? 10000 : 3000);
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [checking]);
+  const notice = engine?.online === false ? 'Chưa kết nối được dịch vụ nhận diện. Đang thử lại…'
+    : engine?.failed ? 'Lỗi nạp thư viện nhạc. Vui lòng thử lại sau.'
+    : engine?.active ? (engine.total ? `Đang nạp thư viện nhạc (${engine.done}/${engine.total} bài)…` : 'Đang chuẩn bị thư viện nhạc…')
+    : '';
+
   const timerRef = useRef(null);
   const hintTimerRef = useRef(null);
   const analyzingRef = useRef(false);
@@ -78,6 +104,7 @@ export function HumModal() {
   const analyzeAudioInput = useCallback(async (audioBlob, filename, elapsedSeconds) => {
     if (analyzingRef.current) return;
     analyzingRef.current = true;
+    setRetryAudio(null);
     setHumError('');
     if (audioBlob) {
       replaceRecordedUrl(URL.createObjectURL(audioBlob));
@@ -98,6 +125,9 @@ export function HumModal() {
       setViewState(data?.status === 'matched' && data?.best_match ? 'result' : 'no-match');
     } catch (err) {
       setResult(null);
+      if (audioBlob && (!err?.status || [409, 503, 504].includes(err.status))) {
+        setRetryAudio([audioBlob, filename, elapsedSeconds]);
+      }
       setHumError(err?.isApiResponse ? err.message : 'Không thể kết nối dịch vụ nhận diện giai điệu. Vui lòng thử lại.');
       setViewState('error');
     } finally {
@@ -167,6 +197,7 @@ export function HumModal() {
   };
 
   const handleReRecord = () => {
+    setRetryAudio(null);
     clearMicError();
     analyzingRef.current = false;
     setHumError('');
@@ -230,6 +261,7 @@ export function HumModal() {
           </div>
         </div>
 
+        {checking && notice && <p role="status" className="text-center text-sm">{notice}</p>}
         {/* 1. Waiting / Intro State */}
         {viewState === 'intro' && (
           <div className="py-8 flex flex-col items-center text-center space-y-6">
@@ -253,7 +285,7 @@ export function HumModal() {
 
             <button
               type="button"
-              onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
+              disabled={Boolean(notice)} onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
               aria-label="Bắt đầu thu âm giai điệu"
               className="relative w-24 h-24 rounded-full bg-[#E5383B] hover:bg-[#F04F52] active:bg-[#C92C30] text-white flex items-center justify-center transition-transform hover:scale-[1.03]"
             >
@@ -273,14 +305,14 @@ export function HumModal() {
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
+                disabled={Boolean(notice)} onClick={() => { clearMicError(); setRecordingSeconds(0); setViewState('recording'); }}
                 className="ui-button"
               >
                 <Mic size={16} strokeWidth={1.5} /> Bắt đầu nghe giai điệu
               </button>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                disabled={Boolean(notice)} onClick={() => fileInputRef.current?.click()}
                 className="ui-button ui-button-secondary"
               >
                 <Upload size={16} strokeWidth={1.5} /> Tải file audio lên
@@ -399,9 +431,13 @@ export function HumModal() {
               <AlertTriangle size={18} className="shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-semibold">Không thể phân tích đoạn thu</p>
-                <p className="text-[13px]">{humError || 'Đã xảy ra lỗi khi gửi yêu cầu nhận diện.'}</p>
+                <p className="text-[13px]">{retryAudio && notice ? 'Đoạn thu được giữ lại để bạn gửi lại khi dịch vụ sẵn sàng.' : humError}</p>
               </div>
             </div>
+            {retryAudio && (
+              <button type="button" className="ui-button" disabled={Boolean(notice)}
+                onClick={() => analyzeAudioInput(...retryAudio)}>Gửi lại đoạn thu</button>
+            )}
             <div className="flex justify-center gap-3">
               <button type="button" className="ui-button" onClick={handleReRecord}>Thu lại</button>
               <Link to="/search" onClick={() => toggleHumModal(false)} className="ui-button ui-button-secondary">Tìm bằng chữ</Link>
