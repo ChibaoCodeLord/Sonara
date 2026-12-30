@@ -22,7 +22,7 @@ import { objectId, text, choice, safeMediaUrl } from '../../utils/validation.js'
 import { touchCatalog } from './moderation.service.js';
 import { transaction } from '../../utils/transaction.js';
 import { enrichTracks } from '../media/track.service.js';
-import { purgeCatalogTrackFromHumIndex } from '../hum/qbhLibrary.service.js';
+import { indexCatalogTrackForHum, purgeCatalogTrackFromHumIndex } from '../hum/qbhLibrary.service.js';
 
 export async function ensureDefaultSeeds() {
   const planCount = await SubscriptionPlan.countDocuments();
@@ -252,12 +252,25 @@ export async function resolveTrackReview(actor, id, body = {}) {
   const reason = text(body.reason || '', 'Lý do', { min: 0, max: 1000 });
   if (decision !== 'APPROVE' && !reason) throw new ApiError(400, 'Vui lòng nhập lý do khi yêu cầu sửa hoặc từ chối.');
   let purgeTarget = null;
+  let approveTarget = null;
   const result = await transaction(async (session) => {
     const track = await Track.findById(_id).session(session);
     if (!track) throw new ApiError(404, 'Không tìm thấy bài hát.');
     const wasIndexed = Boolean(track.qbh_indexed);
     if (decision === 'APPROVE') {
       track.set({ review_status: 'PUBLISHED', status: 'active', moderation_status: 'PUBLISHED', rejection_reason: '' });
+      if (track.hum_index_opt_in !== false && (track.audio_url || track.preview_url)) {
+        approveTarget = {
+          _id: track._id,
+          title: track.title,
+          artist: track.artist,
+          catalog_metadata: track.catalog_metadata,
+          audio_url: track.audio_url,
+          preview_url: track.preview_url,
+          hum_index_opt_in: track.hum_index_opt_in,
+          source_key: track.source_key,
+        };
+      }
     } else if (decision === 'REQUEST_CHANGES') {
       track.set({
         review_status: 'DRAFT',
@@ -300,6 +313,11 @@ export async function resolveTrackReview(actor, id, body = {}) {
     return { id: String(_id), review_status: track.review_status };
   });
   if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  if (approveTarget) {
+    const humSync = await indexCatalogTrackForHum(approveTarget);
+    result.hum_indexed = Boolean(humSync.ok);
+    if (!humSync.ok && humSync.reason) result.hum_index_error = humSync.reason;
+  }
   return result;
 }
 
@@ -418,6 +436,11 @@ export async function resolveDmca(actor, id, body = {}) {
     return { id: String(_id), status };
   });
   if (purgeTarget) await purgeCatalogTrackFromHumIndex(purgeTarget);
+  if (approveTarget) {
+    const humSync = await indexCatalogTrackForHum(approveTarget);
+    result.hum_indexed = Boolean(humSync.ok);
+    if (!humSync.ok && humSync.reason) result.hum_index_error = humSync.reason;
+  }
   return result;
 }
 

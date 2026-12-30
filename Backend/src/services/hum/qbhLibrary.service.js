@@ -5,6 +5,7 @@ import { Track, Artist, TrackArtist, HumSystemConfig, AdminAuditLog } from '../.
 import { ApiError } from '../../utils/apiError.js';
 import { objectId, choice } from '../../utils/validation.js';
 import { touchCatalog } from '../admin/moderation.service.js';
+import { uploadRoot, containedFile } from '../media/audioStream.service.js';
 import {
   AUDIO_EXTS,
   VALID_CORPORA,
@@ -497,6 +498,27 @@ async function downloadCatalogTracksAudio(tracks) {
           manifest[id] = { track_id: id, title: t.title, artist, audio_url: audioUrl, filename };
           continue;
         }
+        if (audioUrl.startsWith('/uploads/')) {
+          const uploadName = decodeURIComponent(audioUrl.slice('/uploads/'.length));
+          let localPath;
+          try {
+            localPath = containedFile(uploadRoot, uploadName);
+          } catch {
+            failed.push({ id, title: t.title, reason: 'Tên file upload không hợp lệ' });
+            continue;
+          }
+          const localStat = await fs.stat(localPath).catch(() => null);
+          if (!localStat || !localStat.isFile() || localStat.size <= 1024) {
+            failed.push({ id, title: t.title, reason: 'Không tìm thấy file audio upload trên máy chủ' });
+            continue;
+          }
+          await fs.copyFile(localPath, targetPath);
+          downloadedCount++;
+          verifiedIds.push(t._id);
+          verifiedFilenames.push(filename);
+          manifest[id] = { track_id: id, title: t.title, artist, audio_url: audioUrl, filename };
+          continue;
+        }
         if (!audioUrl || audioUrl.startsWith('/')) {
           failed.push({ id, title: t.title, reason: 'Không tìm thấy file audio gốc trên máy chủ' });
           continue;
@@ -569,6 +591,38 @@ export async function purgeCatalogTrackFromHumIndex(trackOrId) {
     await triggerRemoveSongs('catalog', { catalog_track_ids: [id] });
   } catch {
     // Non-fatal: DB status is authoritative and searchHum already filters publicTracks()
+  }
+}
+
+export async function indexCatalogTrackForHum(trackOrId) {
+  try {
+    const id = String(trackOrId && typeof trackOrId === 'object' && '_id' in trackOrId ? trackOrId._id : trackOrId);
+    if (!id) return { ok: false, reason: 'Thiếu Track ID' };
+    const track =
+      trackOrId && typeof trackOrId === 'object' && 'audio_url' in trackOrId
+        ? trackOrId
+        : await Track.findById(id)
+            .select('_id title artist catalog_metadata audio_url preview_url hum_index_opt_in source_key')
+            .lean();
+    if (!track) return { ok: false, reason: 'Không tìm thấy bài hát' };
+    if (track.hum_index_opt_in === false) return { ok: false, skipped: true, reason: 'hum_index_opt_in=false' };
+    if (!track.audio_url && !track.preview_url) return { ok: false, skipped: true, reason: 'Chưa có file audio' };
+
+    const stats = await downloadCatalogTracksAudio([track]);
+    if (!stats.verifiedFilenames.length) {
+      const reason = stats.failed[0]?.reason || 'Không nạp được file audio sang thư mục AI';
+      await Track.updateOne({ _id: track._id }, { $set: { qbh_index_status: 'failed' } });
+      return { ok: false, reason };
+    }
+    const filename = stats.verifiedFilenames[0];
+    await Track.updateOne(
+      { _id: track._id },
+      { $set: { qbh_source_file: filename, hum_index_opt_in: true } },
+    );
+    const py = await triggerEmbedFiles('catalog', [filename]);
+    return { ok: Boolean(py.ok), filename, indexed: py.indexed.length, failed: py.failed.length };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'Lỗi đồng bộ AI index' };
   }
 }
 
