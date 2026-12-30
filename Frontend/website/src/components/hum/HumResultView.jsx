@@ -161,7 +161,6 @@ export function HumResultView({ result, recordedAudioUrl = '', onReRecord, onUpl
     if (offsetSec > 0) {
       setTimeout(() => seekTo(offsetSec), 250);
     }
-    toggleHumModal(false);
   };
 
   const sendFeedback = async (value) => {
