@@ -15,8 +15,10 @@ export function CreatorUpload() {
   const [audioFile, setAudioFile] = useState(null);
   const [audioUrlPreview, setAudioUrlPreview] = useState('');
   const [audioMeta, setAudioMeta] = useState(null);
+  const [coverFile, setCoverFile] = useState(null);
   const [coverPreview, setCoverPreview] = useState('');
   const [coverDim, setCoverDim] = useState(null);
+  const [uploadError, setUploadError] = useState('');
   const [draft, setDraft] = useState(() => {
     try {
       const saved = localStorage.getItem(DRAFT_KEY);
@@ -74,6 +76,7 @@ export function CreatorUpload() {
 
   const handleCoverSelect = file => {
     if (!file) return;
+    setCoverFile(file);
     const url = URL.createObjectURL(file);
     setCoverPreview(url);
     const img = new Image();
@@ -95,9 +98,12 @@ export function CreatorUpload() {
 
   const submitTrack = async (asDraft = false) => {
     setBusy(true);
+    setUploadError('');
     try {
       const form = new FormData();
       if (audioFile) form.append('audio', audioFile);
+      if (coverFile) form.append('cover', coverFile);
+      if (activeArtist?.id) form.append('artist_id', activeArtist.id);
       form.append('title', draft.title || 'Bản phát hành mới');
       form.append('genre', draft.genre);
       form.append('language', draft.language);
@@ -109,9 +115,11 @@ export function CreatorUpload() {
       form.append('credits', JSON.stringify({ writer: draft.writer, producer: draft.producer }));
       form.append('royalty_splits', JSON.stringify(draft.splits));
       form.append('synced_lyrics', JSON.stringify(draft.syncedLyrics.map(({ time_ms, text }) => ({ time_ms, text }))));
-      await apiRequest('/creator/tracks', { method: 'POST', body: form }).catch(() => {});
+      await apiRequest('/creator/tracks', { method: 'POST', body: form });
       if (!asDraft) localStorage.removeItem(DRAFT_KEY);
       setSubmitted(true);
+    } catch (err) {
+      setUploadError(err?.message || 'Không thể tải bài hát lên. Vui lòng kiểm tra file audio và thử lại.');
     } finally {
       setBusy(false);
     }
@@ -149,6 +157,12 @@ export function CreatorUpload() {
       </div>
 
       <div className="ui-panel space-y-5">
+        {uploadError && (
+          <div className="ui-error">
+            <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+            <p className="text-[13px]">{uploadError}</p>
+          </div>
+        )}
         {step === 1 && (
           <div className="space-y-4">
             <h2 className="text-[18px] font-bold">Tải lên tệp âm thanh gốc</h2>

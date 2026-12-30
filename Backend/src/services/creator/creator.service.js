@@ -235,6 +235,33 @@ export async function creatorTracks(user, query = {}) {
   };
 }
 
+export async function getCreatorTrack(user, id) {
+  const _id = objectId(id, 'Track ID');
+  const track = await Track.findById(_id).lean();
+  if (!track || track.deleted_at) throw new ApiError(404, 'Không tìm thấy bài hát.');
+  if (user.role !== 'admin') {
+    const isCreator = track.creator_id && String(track.creator_id) === String(user._id);
+    if (!isCreator) {
+      if (!track.artist_profile_id) throw new ApiError(403, 'Bạn không có quyền xem bài hát này.');
+      await resolveArtistScope(user, String(track.artist_profile_id), ['owner', 'editor', 'viewer']);
+    }
+  }
+  const [enriched] = await enrichTracks([track]);
+  return {
+    ...enriched,
+    review_status: track.review_status || 'PUBLISHED',
+    rejection_reason: track.rejection_reason || '',
+    play_count: track.play_count || track.popularity || 0,
+    hum_index_opt_in: track.hum_index_opt_in !== false,
+    qbh_indexed: Boolean(track.qbh_indexed),
+    scheduled_release_at: track.scheduled_release_at || null,
+    credits: track.credits || {},
+    royalty_splits: track.royalty_splits || [],
+    synced_lyrics: track.synced_lyrics || [],
+    released_at: track.imported_at || null,
+  };
+}
+
 export async function createCreatorTrack(user, body = {}, files = {}) {
   const artist = await resolveArtistScope(user, body.artist_id, ['owner', 'editor']);
   const submitForReview = body.submit === true || body.submit === 'true';
@@ -245,7 +272,7 @@ export async function createCreatorTrack(user, body = {}, files = {}) {
       {
         ...body,
         artists: body.artists || JSON.stringify([artist?.name || user.display_name || 'Nghệ sĩ mới']),
-        status: submitForReview ? 'unreleased' : 'hidden',
+        status: submitForReview ? 'UNRELEASED' : 'ARCHIVED',
       },
       files,
       user._id,

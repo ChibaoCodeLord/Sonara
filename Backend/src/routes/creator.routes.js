@@ -54,6 +54,10 @@ router.get(
   '/tracks',
   respond((r) => creator.creatorTracks(r.user, r.query)),
 );
+router.get(
+  '/tracks/:id',
+  respond((r) => creator.getCreatorTrack(r.user, r.params.id)),
+);
 router.post(
   '/tracks',
   receiveTrackUpload,

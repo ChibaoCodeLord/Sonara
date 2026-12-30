@@ -273,7 +273,12 @@ export function CreatorTracks() {
                     </td>
                     <td className="py-2.5 px-2">
                       <Link to={`/creator/tracks/${t.id}`} className="flex items-center gap-3">
-                        <img src={t.coverUrl || '/images/catalog-placeholder.svg'} alt="" className="w-10 h-10 rounded-[6px] object-cover shrink-0" />
+                        <img
+                          src={t.coverUrl || t.cover_url || makeTypoCover(t.title, 'Single')}
+                          onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = makeTypoCover(t.title, 'Single'); }}
+                          alt=""
+                          className="w-10 h-10 rounded-[6px] object-cover shrink-0"
+                        />
                         <span className="font-semibold hover:underline">{t.title}</span>
                       </Link>
                     </td>
@@ -296,25 +301,95 @@ export function CreatorTracks() {
 export function CreatorTrackDetail() {
   const { id } = useParams();
   const [tab, setTab] = useState('info');
-  const [track, setTrack] = useState(() => fallbackTracks.find(t => t.id === id) || fallbackTracks[0]);
-  const [title, setTitle] = useState(track.title);
+  const [track, setTrack] = useState(() => fallbackTracks.find(t => t.id === id) || null);
+  const [loading, setLoading] = useState(() => !fallbackTracks.some(t => t.id === id));
+  const [loadError, setLoadError] = useState('');
+  const [title, setTitle] = useState(() => (fallbackTracks.find(t => t.id === id)?.title || ''));
   const [savedMsg, setSavedMsg] = useState('');
+  const [saveError, setSaveError] = useState('');
+
+  useEffect(() => {
+    const localMock = fallbackTracks.find(t => t.id === id);
+    if (localMock) {
+      setTrack(localMock);
+      setTitle(localMock.title);
+      setLoading(false);
+      setLoadError('');
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setLoadError('');
+    setSavedMsg('');
+    setSaveError('');
+    apiRequest(`/creator/tracks/${id}`)
+      .then(data => {
+        if (cancelled) return;
+        setTrack(data);
+        setTitle(data?.title || '');
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setTrack(null);
+        setLoadError(err?.message || 'Không tải được thông tin bài hát.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [id]);
 
   const resubmit = async e => {
     e.preventDefault();
+    if (!track) return;
+    setSavedMsg('');
+    setSaveError('');
     try {
-      await apiRequest(`/creator/tracks/${track.id}`, { method: 'PATCH', body: { title, submit: true } }).catch(() => {});
+      await apiRequest(`/creator/tracks/${track.id}`, {
+        method: 'PATCH',
+        body: { title, hum_index_opt_in: track.hum_index_opt_in, submit: true },
+      });
       setTrack(prev => ({ ...prev, title, review_status: 'PENDING_REVIEW', rejection_reason: '' }));
       setSavedMsg('Đã cập nhật và gửi duyệt lại.');
-    } catch {}
+    } catch (err) {
+      setSaveError(err?.message || 'Không thể lưu thay đổi.');
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="max-w-4xl mx-auto space-y-5">
+        <Link to="/creator/tracks" className="ui-text-link"><ArrowLeft size={15} /> Quay lại danh sách bài hát</Link>
+        <div className="ui-panel animate-pulse h-48" />
+      </div>
+    );
+  }
+
+  if (!track) {
+    return (
+      <div className="max-w-4xl mx-auto space-y-5">
+        <Link to="/creator/tracks" className="ui-text-link"><ArrowLeft size={15} /> Quay lại danh sách bài hát</Link>
+        <div className="ui-error">
+          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+          <p className="text-[13px]">{loadError || 'Không tìm thấy bài hát.'}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const coverSrc = track.coverUrl || track.cover_url || makeTypoCover(track.title, 'Single');
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
       <Link to="/creator/tracks" className="ui-text-link"><ArrowLeft size={15} /> Quay lại danh sách bài hát</Link>
 
       <div className="ui-panel flex items-center gap-4">
-        <img src={track.coverUrl} alt="" className="w-16 h-16 rounded-[6px] object-cover" />
+        <img
+          src={coverSrc}
+          onError={e => { e.currentTarget.onerror = null; e.currentTarget.src = makeTypoCover(track.title, 'Single'); }}
+          alt=""
+          className="w-16 h-16 rounded-[6px] object-cover"
+        />
         <div className="min-w-0 flex-1">
           <h1 className="text-[20px] font-bold truncate">{track.title}</h1>
           <span className={`inline-block mt-1 px-2 py-0.5 rounded-[6px] text-[11px] font-semibold border ${(statusMeta[track.review_status] || statusMeta.PUBLISHED).cls}`}>
@@ -353,6 +428,7 @@ export function CreatorTrackDetail() {
               Cho phép đưa vào chỉ mục Hum to Search
             </label>
             {savedMsg && <p className="text-[13px] text-sonara-success">{savedMsg}</p>}
+            {saveError && <p className="text-[13px] text-sonara-error">{saveError}</p>}
             <button type="submit" className="ui-button self-start"><Edit3 size={15} /> Lưu & Gửi duyệt lại</button>
           </form>
         )}
